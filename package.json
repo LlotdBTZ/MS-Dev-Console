@@ -1,0 +1,87 @@
+{
+  "name": "flightdeck",
+  "productName": "Microsoft Dev Console",
+  "version": "3.7.38",
+  "description": "Windowed workspace for Microsoft admin portals across Commercial and GCC High clouds",
+  "main": "src/main.js",
+  "author": "Joseph Muell",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LlotdBTZ/flightdeck-public.git"
+  },
+  "scripts": {
+    "start": "electron .",
+    "check": "node scripts/check-syntax.js",
+    "lint": "eslint .",
+    "test": "node --test \"tests/unit/*.test.js\"",
+    "smoke": "node tests/smoke/app.smoke.js",
+    "smoke:signed-in": "node tests/smoke/signed-in.smoke.js",
+    "pack": "electron-builder --win --dir --publish never",
+    "dist": "electron-builder --win --publish never",
+    "release": "node scripts/release.js"
+  },
+  "dependencies": {
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "@openai/codex-sdk": "0.174.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0",
+    "docx": "9.16.2",
+    "electron-updater": "6.8.11",
+    "node-pty": "1.1.0",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.0",
+    "eslint": "10.16.0",
+    "globals": "17.15.0"
+  },
+  "build": {
+    "appId": "com.llotdbtz.flightdeck.dev",
+    "productName": "Microsoft Dev Console",
+    "extraMetadata": {
+      "name": "flightdeck-dev",
+      "productName": "Microsoft Dev Console"
+    },
+    "npmRebuild": false,
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "!src/local-portals.json",
+      "playbooks/**/*",
+      "build/**/*",
+      "vendor/**/*",
+      "CHANGELOG.md",
+      "package.json"
+    ],
+    "asarUnpack": [
+      "node_modules/@anthropic-ai/**",
+      "node_modules/@modelcontextprotocol/sdk/**",
+      "node_modules/@openai/**",
+      "node_modules/jszip/**",
+      "node_modules/node-pty/**",
+      "vendor/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "artifactName": "Microsoft-Dev-Console-Setup-${version}.${ext}"
+    },
+    "publish": {
+      "provider": "github",
+      "owner": "LlotdBTZ",
+      "repo": "flightdeck",
+      "private": true,
+      "releaseType": "release"
+    }
+  }
+}

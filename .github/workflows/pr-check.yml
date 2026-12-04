@@ -1,0 +1,65 @@
+# Checks a pull request the way `npm run release` does before it builds:
+# syntax, lint, unit tests, advisories in shipped packages, and npm registry
+# signatures. It builds nothing, publishes nothing and needs no secrets.
+#
+# Windows, because the app is Windows-only and its unit tests assume Windows
+# path rules (C:\ and UNC paths through Node's path module); on Linux they
+# would fail for reasons that are not bugs. Windows minutes count double
+# against a private repo's included minutes, so the job is kept short: no
+# Electron download, no build, and docs-only changes skip it.
+#
+# Actions are pinned to full commit SHAs, so a moved tag cannot change what
+# runs here. The token is read-only, and `pull_request` (never
+# `pull_request_target`) runs a PR's code without the repo's write token.
+name: PR check
+
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - '**/*.md'
+      - 'docs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    env:
+      # The unit tests never start Electron (see CLAUDE.md), so skip its
+      # roughly 100 MB download.
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Syntax check
+        run: npm run check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Audit shipped packages
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Verify registry signatures
+        run: npm audit signatures

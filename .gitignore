@@ -1,0 +1,29 @@
+# Dependencies (restore with: npm install)
+node_modules/
+
+# Prebuilt Whisper speech-to-text binaries and model (~69 MB) shipped in the
+# installed app; copy from resources\app.asar\vendor if needed, don't commit.
+vendor/
+
+# Electron build output
+dist/
+out/
+
+# Logs and local env files
+*.log
+npm-debug.log*
+.env
+.env.*
+
+# OS clutter
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# One operator's private sites. The app reads them from its data folder; a copy
+# left in src must never be committed (see src/local-portals.js).
+src/local-portals.json
+
+# Personal Claude Code settings (CLAUDE.md itself is shared)
+.claude/settings.local.json
+CLAUDE.local.md

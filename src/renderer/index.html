@@ -1,0 +1,724 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <!-- style-src allows inline styles for the terminal panel and nothing else
+       needs them: xterm.js draws a terminal by writing its colours, cursor and
+       cell sizes into style elements and style attributes as the shell prints.
+       Scripts stay 'self' only, and images, fonts and connections are as
+       before, so an inline style can neither run code nor load anything. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; font-src 'self'; img-src 'self' data:" />
+  <title>Microsoft Dev Console</title>
+  <!-- The terminal panel's xterm.js, as the package ships it. A relative path
+       into node_modules reaches the same files in a checkout and inside the
+       packed app.asar. Before style.css, so the app's rules win. -->
+  <link rel="stylesheet" href="../../node_modules/@xterm/xterm/css/xterm.css" />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header id="banner">
+    <div id="bar">
+      <div id="brand" title="Microsoft Dev Console">
+        <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false">
+          <defs>
+            <linearGradient id="cc-mark" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#2f9bff" />
+              <stop offset="1" stop-color="#0f6cbd" />
+            </linearGradient>
+          </defs>
+          <rect x="2" y="2" width="20" height="20" rx="6" fill="url(#cc-mark)" />
+          <rect x="2.5" y="2.5" width="19" height="19" rx="5.5" fill="none" stroke="#ffffff" stroke-opacity="0.16" />
+          <path d="M7 13 L12 8.2 L17 13" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" />
+          <path d="M8.4 16.3 H15.6" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round" stroke-opacity="0.9" />
+        </svg>
+        <span class="brand-word"><span class="bw-a">DEV</span><span class="bw-b">CONSOLE</span></span>
+      </div>
+
+      <button id="files-toggle" class="iconbtn" title="Project files" aria-label="Project files">&#128193;</button>
+      <button id="mail-toggle" class="iconbtn" title="Mailboxes" aria-label="Mailboxes">&#9993;</button>
+      <button id="term-toggle" class="iconbtn term-glyph" title="Terminals for this profile (Ctrl+`)" aria-label="Terminals">&gt;_</button>
+
+      <div id="cloud-rail" role="tablist" aria-label="Cloud environment"></div>
+
+      <button id="playbook-toggle" class="pbc-seg" title="Playbook Center: best-practice deployment and operations playbooks" aria-label="Playbook Center"><span>PLAYBOOKS</span></button>
+      <button id="ticket-toggle" class="pbc-seg" title="Ticket Center: track work across every project" aria-label="Ticket Center"><span>TICKETS</span></button>
+      <button id="dashboard-toggle" class="pbc-seg" title="Dashboard: your priorities and your calendar" aria-label="Dashboard"><span>DASHBOARD</span></button>
+      <!-- Operator-private sites with their own button, filled by renderLocalNav
+           from state.localNav. Deliberately empty here: the entries live in the
+           app-data folder on one machine, so no site of anyone's is ever in the
+           shipped markup, and a machine without that file shows nothing. -->
+      <span id="local-nav"></span>
+
+      <button id="profile-chip" class="ctl" aria-haspopup="true" title="Sign-in profile"></button>
+
+      <input id="addr" type="text" spellcheck="false" placeholder="Enter address or search" hidden aria-label="Address" />
+
+      <div id="bar-spacer"></div>
+
+      <button id="update-chip" class="ctl" hidden></button>
+
+      <button id="assistant-toggle" class="ctl accent-ghost" title="Admin assistant for this profile">
+        <span class="at-spark">&#10022;</span> Assistant
+      </button>
+
+      <div id="nav-cluster">
+        <button id="voice-nav" class="iconbtn" title="Say a portal name (hold Ctrl+Shift+Space)" aria-label="Voice: jump to a portal" hidden>Mic</button>
+        <button id="nav-back" class="iconbtn" title="Back (Alt+Left)" aria-label="Back">&#x2039;</button>
+        <button id="nav-fwd" class="iconbtn" title="Forward (Alt+Right)" aria-label="Forward">&#x203A;</button>
+        <button id="nav-reload" class="iconbtn" title="Reload (F5)" aria-label="Reload">&#x21BB;</button>
+        <span class="nav-sep"></span>
+        <button id="btn-fill" class="iconbtn" title="Fill saved sign-in" aria-label="Fill sign-in">&#x1F511;</button>
+        <button id="copy-url" class="iconbtn" title="Copy current address" aria-label="Copy address">&#x29C9;</button>
+        <button id="open-ext" class="iconbtn" title="Open current page in your browser" aria-label="Open in browser">&#x2197;</button>
+      </div>
+    </div>
+
+    <nav id="strip" aria-label="Portals">
+      <div id="strip-track">
+        <div id="cat-row"></div>
+        <div id="tab-row"></div>
+      </div>
+    </nav>
+    <div id="loadbar" hidden></div>
+  </header>
+
+  <aside id="files" hidden aria-label="Project files">
+    <div class="files-head">
+      <span class="files-title">Files</span>
+      <span class="files-scope" id="files-scope"></span>
+      <button id="files-add" class="iconbtn" title="Attach a project folder" aria-label="Attach folder">&#43;</button>
+      <button id="files-close" class="iconbtn" title="Close" aria-label="Close">&#10005;</button>
+    </div>
+    <div id="file-tree"></div>
+  </aside>
+
+  <div id="viewer-backdrop" hidden>
+    <div id="viewer" role="dialog" aria-modal="true">
+      <div class="viewer-head">
+        <span id="viewer-name" class="viewer-name"></span>
+        <button id="viewer-open" class="btn-primary" title="Open in the default Windows app">Open</button>
+        <button id="viewer-reveal" class="btn-ghost">Reveal</button>
+        <button id="viewer-copy" class="btn-ghost">Copy</button>
+        <button id="viewer-close" class="iconbtn" aria-label="Close">&#10005;</button>
+      </div>
+      <pre id="viewer-content"></pre>
+    </div>
+  </div>
+
+  <main id="stage">
+    <section id="welcome" hidden>
+      <p id="welcome-eyebrow" class="eyebrow"></p>
+      <h1 id="welcome-title"></h1>
+      <p id="welcome-sub"></p>
+      <!-- Microsoft 365 service health, GCC High tenant profiles only (renderer/service-health.js). -->
+      <section id="svc-health" aria-label="Microsoft 365 service health" hidden></section>
+      <div id="launch"></div>
+    </section>
+    <section id="error-panel" hidden>
+      <p class="eyebrow">Signal lost</p>
+      <h2 id="error-title">This portal did not load</h2>
+      <p id="error-desc"></p>
+      <p id="error-url" class="mono"></p>
+      <button id="error-retry" class="btn-primary">Try again</button>
+    </section>
+    <section id="dashboard-panel" hidden>
+      <p class="eyebrow">Your day</p>
+      <h1>Dashboard</h1>
+      <p class="mbx-sub">Your open tickets, ranked, beside your calendar. The calendar comes from mailboxes you switched on in Mailboxes, each read on its own cloud. You can add and change your own appointments in mailboxes with Calendar edits on, while meetings with other people stay read-only here. Meeting subjects stay hidden until you show them, because this pane stays on screen while you are sharing a tenant portal.</p>
+      <div id="dash-grid">
+        <div id="dash-main">
+          <div id="dash-tasks"></div>
+          <!-- Moved into #dash-tasks by renderDashboardTasks: beside the
+               meetings in Today, as cards in Projects. -->
+          <div id="dash-tickets"></div>
+          <div id="dash-meta"></div>
+          <div id="dash-problems"></div>
+          <div id="dash-calendar"></div>
+        </div>
+      </div>
+    </section>
+    <section id="mailbox-panel" hidden>
+      <p class="eyebrow">Comms workspace</p>
+      <h1>Mailboxes</h1>
+      <p class="mbx-sub">Your connected Microsoft 365 mailboxes, kept separate from the client tenant agents. The assistant here reads mail only, and every mailbox stays on the Claude account you assign it.</p>
+      <div id="mbx-list"></div>
+      <div id="mbx-connect">
+        <p class="mbx-connect-title">Connect a mailbox</p>
+        <div class="mbx-form">
+          <input id="mbx-org" type="text" placeholder="Org name, e.g. Contoso" spellcheck="false" autocomplete="off" />
+          <select id="mbx-cloud" aria-label="Cloud">
+            <option value="commercial">Commercial</option>
+            <option value="gcchigh">GCC High</option>
+          </select>
+          <label class="mbx-check"><input id="mbx-regulated" type="checkbox" /> Regulated (bind to the current Claude account)</label>
+          <button id="mbx-connect-btn" class="btn-primary">Sign in and connect</button>
+        </div>
+        <p id="mbx-status" class="mbx-status"></p>
+      </div>
+    </section>
+    <section id="playbook-panel" hidden>
+      <div id="pbc-browse">
+        <h1>Playbook Center</h1>
+        <p class="mbx-sub">Browse, open, and author playbooks. Click a playbook for its full guide and files. The assistant on the right is the author agent, grounded in Microsoft Learn.</p>
+        <div id="pbc-heldback" hidden>
+          <div id="pbc-held-sec" hidden>
+            <p id="pbc-heldback-head" class="pbc-heldback-head"></p>
+            <p class="pbc-heldback-sub">Your version is in use and was not overwritten. Each one shows what changed and why.</p>
+            <div id="pbc-heldback-list"></div>
+          </div>
+          <div id="pbc-merged-sec" hidden>
+            <p id="pbc-merged-head" class="pbc-heldback-head"></p>
+            <p class="pbc-heldback-sub">Your edits and the shipped fix touched different parts of the file, so both were kept. Review the result; your previous copy is saved beside it.</p>
+            <div id="pbc-merged-list"></div>
+          </div>
+        </div>
+        <input id="pbc-search" type="text" placeholder="Search playbooks..." spellcheck="false" autocomplete="off" />
+        <div id="pbc-phase-filter"></div>
+        <div id="pbc-lenses">
+          <label id="pbc-cloud-only"><input type="checkbox" id="pbc-cloud-chk" checked /> <span id="pbc-cloud-label">This cloud only</span></label>
+          <label id="pbc-show-steps" title="Suite steps are listed inside their suite. Tick to also list them under their categories."><input type="checkbox" id="pbc-steps-chk" /> <span>Show suite steps</span></label>
+          <span id="pbc-count" class="asst-note"></span>
+        </div>
+        <div id="pbc-list"></div>
+      </div>
+      <div id="pbc-detail" hidden>
+        <button id="pbc-back" class="btn-ghost">&#8592; All playbooks</button>
+        <h1 id="pbc-d-title"></h1>
+        <p id="pbc-d-summary" class="mbx-sub"></p>
+        <div id="pbc-d-tags" class="mbx-tags"></div>
+        <div id="pbc-d-files-wrap">
+          <p id="pbc-files-head" class="pbc-files-head">Files in this playbook</p>
+          <div id="pbc-d-files"></div>
+        </div>
+        <div id="pbc-d-body" class="pbc-body"></div>
+      </div>
+    </section>
+    <section id="ticket-panel" hidden>
+      <div id="tk-browse">
+        <h1>Ticket Center</h1>
+        <p class="asst-note">Every project's work in one place. The orchestrator assistant on the right mints and routes tickets; it has no tenant access of its own.</p>
+        <label class="check"><input id="tk-scheduler-enable" type="checkbox" /> Work tickets in the background (only while Microsoft Dev Console is open)</label>
+        <p id="tk-scheduler-status" class="asst-note" hidden></p>
+        <div id="tk-drift-bar">
+          <button id="tk-drift-run" class="btn-ghost">Check fleet against baseline</button>
+          <span id="tk-drift-note" class="asst-note"></span>
+        </div>
+        <div id="tk-drift"></div>
+        <input id="tk-search" type="text" placeholder="Search tickets..." spellcheck="false">
+        <div id="tk-status-filter"></div>
+        <div id="tk-list"></div>
+      </div>
+      <div id="tk-detail" hidden>
+        <button id="tk-back" class="btn-ghost">Back</button>
+        <h1 id="tk-d-title"></h1>
+        <div id="tk-d-tags" class="mbx-tags"></div>
+        <div id="tk-d-prio"></div>
+        <div id="tk-d-billing"></div>
+        <div id="tk-d-portal" hidden></div>
+        <div id="tk-d-time" class="tk-d-time"></div>
+        <div id="tk-d-body" class="pbc-body"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Command palette (Ctrl+K) -->
+  <div id="palette-backdrop" hidden>
+    <div id="palette" role="dialog" aria-modal="true" aria-label="Jump to a portal">
+      <div id="palette-voice" aria-live="polite" hidden></div>
+      <input id="palette-input" type="text" spellcheck="false" placeholder="Jump to a portal..." />
+      <div id="palette-list"></div>
+    </div>
+  </div>
+
+  <!-- Assistant panel -->
+  <aside id="assistant" hidden aria-label="Admin assistant">
+    <!-- The chat's left edge: drag to widen or narrow it (chat width in app.js). -->
+    <div id="asst-edge" title="Drag to widen or narrow the chat. Double-click to reset." aria-hidden="true"></div>
+    <div class="asst-head">
+      <div class="asst-title"><span class="at-spark">&#10022;</span> Assistant</div>
+      <div class="asst-scope" id="asst-scope"></div>
+      <button id="asst-phone" class="asst-phone" type="button" aria-pressed="false" hidden><span class="asst-phone-dot" aria-hidden="true"></span>Phone</button>
+      <button id="asst-settings-toggle" class="iconbtn" title="Assistant settings" aria-label="Assistant settings">&#9881;</button>
+      <button id="asst-history" class="iconbtn" title="Past conversations" aria-label="Past conversations">&#128337;</button>
+      <button id="asst-new" class="iconbtn" title="New conversation (archives this one)" aria-label="New conversation">&#43;</button>
+      <button id="asst-close" class="iconbtn" title="Close assistant" aria-label="Close">&#10005;</button>
+    </div>
+    <div id="asst-phone-line" class="asst-phone-line" role="status" hidden></div>
+    <div class="asst-controls" id="asst-controls" hidden>
+      <label class="ctlsel">Engine
+        <select id="asst-engine">
+          <option value="claude">Claude</option>
+          <option value="codex">Codex</option>
+          <option value="custom">Custom API</option>
+        </select>
+      </label>
+      <label class="ctlsel">Model
+        <select id="asst-model">
+          <option value="claude-opus-5-5">Opus 5.5</option>
+          <option value="claude-opus-5">Opus 5</option>
+          <option value="claude-sonnet-5-5">Sonnet 5.5</option>
+          <option value="claude-sonnet-5">Sonnet 5</option>
+          <option value="claude-fable-5-1">Fable 5.1</option>
+          <option value="claude-haiku-4-5">Haiku 4.5</option>
+          <option value="default">Account default</option>
+        </select>
+      </label>
+      <label class="ctlsel">Effort
+        <select id="asst-effort">
+          <option value="default">Default</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+          <option value="xhigh">Xhigh</option>
+          <option value="max">Max</option>
+        </select>
+      </label>
+      <label class="ctlsel" title="How long to wait for an engine that reports a usage limit but no reset time (Codex). 0 means do not wait: Microsoft Dev Console offers the engine switch instead. Never guessed from the message text.">Wait
+        <select id="asst-limit-wait">
+          <option value="0">Do not wait</option>
+          <option value="15">15 min</option>
+          <option value="30">30 min</option>
+          <option value="60">1 hour</option>
+          <option value="120">2 hours</option>
+        </select>
+      </label>
+      <label class="ctlsel">Mode
+        <select id="asst-mode">
+          <option value="approve">Approve changes</option>
+          <option value="auto">Auto-run</option>
+          <option value="read">Read-only</option>
+        </select>
+      </label>
+      <button id="asst-notes" type="button" class="btn-ghost" title="The assistant's own notes for this profile: your preferences and the lessons it keeps, read at the start of every conversation here. View or edit them.">Working notes</button>
+      <label class="ctlsel"><span id="asst-account-label">Claude</span>
+        <select id="asst-account"></select>
+      </label>
+      <button id="asst-account-cog" class="iconbtn" title="Manage assistant accounts" aria-label="Manage assistant accounts">&#9881;</button>
+      <button id="asst-local-power" class="local-power" type="button" hidden></button>
+      <span id="asst-azure-controls" class="asst-azure-controls" hidden>
+        <button id="asst-azure-login" type="button" class="btn-ghost" title="Sign this profile's OWN isolated Azure CLI in to its tenant - the credential Terraform, container builds and shell commands use. It works for a Microsoft 365 tenant with no Azure subscription too, for Graph and directory work. This is NOT the portal sign-in: signing in to an Azure portal tab refreshes a different credential and does not renew this one. Opens an interactive browser sign-in.">Sign in tenant CLI</button>
+        <button id="asst-azure-capture" type="button" class="btn-ghost" title="Bind this profile to the tenant and subscription currently selected in its isolated Azure CLI. This does not sign anything in.">Bind Azure target</button>
+        <span id="asst-azure-signin" class="asst-azure-signin" role="status"></span>
+        <span id="asst-azure-storage" class="asst-azure-signin asst-azure-storage" role="status" hidden></span>
+        <span id="asst-azure-status" class="asst-azure-status" role="status"></span>
+      </span>
+      <button id="asst-popout" class="iconbtn" title="Open the assistant in its own window" aria-label="Pop out">&#11041;</button>
+      <button id="asst-popin" class="iconbtn" title="Put the assistant back in the main window" aria-label="Dock" hidden>&#11042;</button>
+      <label class="check asst-voice-check"><input id="asst-voice-on" type="checkbox" /> Voice input</label>
+      <span id="asst-voice-state" class="asst-voice-state" aria-live="polite"></span>
+      <label class="check asst-voice-check"><input id="asst-cues-on" type="checkbox" /> Spoken cues <span id="asst-cues-state" class="asst-voice-state"></span></label>
+      <p class="asst-voice-note">Windows voice typing (Win+H) sends audio to Microsoft online speech, not Azure Government. Microsoft Dev Console voice transcribes on this PC. Anyone in the room or on an unmuted call hears what you say; push-to-talk does not change that.</p>
+      <details id="asst-workers" class="asst-workers" hidden>
+        <summary>Subtask workers</summary>
+        <p class="asst-workers-note">Models the assistant may hand read-only tasks to on this profile. A worker can read this tenant and report, and it can change nothing. What it reads goes to the company shown.</p>
+        <div id="asst-workers-list" class="asst-workers-list"></div>
+      </details>
+      <details id="asst-plan" class="asst-plan">
+        <summary>Plan usage <span id="asst-plan-head" class="asst-plan-head"></span></summary>
+        <div id="asst-plan-rows" class="asst-plan-rows"></div>
+        <div class="asst-plan-foot">
+          <span id="asst-plan-status" class="asst-plan-status" role="status"></span>
+          <button id="asst-plan-refresh" type="button" class="btn-ghost" title="Ask Claude for this account's usage again. It takes a few seconds.">Refresh</button>
+        </div>
+      </details>
+    </div>
+    <div id="asst-log">
+      <div id="asst-onboarding" class="asst-onboarding" hidden>
+        <p class="asst-onboarding-kicker">Assistant setup</p>
+        <h2>Choose an engine</h2>
+        <p class="asst-onboarding-copy">Select the platform you want to connect.</p>
+        <div class="asst-engine-choices">
+          <button type="button" class="asst-engine-choice" data-engine="claude">
+            <span class="asst-engine-name">Claude Code</span>
+            <span class="asst-engine-provider">Anthropic account</span>
+            <span class="asst-engine-status">Checking sign-in...</span>
+            <span class="asst-engine-action">Continue</span>
+          </button>
+          <button type="button" class="asst-engine-choice" data-engine="codex">
+            <span class="asst-engine-name">Codex</span>
+            <span class="asst-engine-provider">OpenAI account</span>
+            <span class="asst-engine-status">Checking sign-in...</span>
+            <span class="asst-engine-action">Continue</span>
+          </button>
+          <button type="button" class="asst-engine-choice" data-engine="custom">
+            <span class="asst-engine-name">Custom API</span>
+            <span class="asst-engine-provider">OpenAI-compatible key</span>
+            <span class="asst-engine-status">Checking configuration...</span>
+            <span class="asst-engine-action">Configure</span>
+          </button>
+        </div>
+      </div>
+      <div id="asst-empty" class="asst-empty">
+        <p>Ask this tenant to look things up or make changes, in plain language.</p>
+        <p class="asst-eg">Try: &quot;Which groups is bob@contoso in?&quot; &middot; &quot;Remove Bob from Finance-Admins and add him to Finance-ReadOnly&quot; &middot; &quot;Show sign-in failures for jane in the last 24 hours&quot;</p>
+        <p class="asst-note">Lookups run on their own. Every change waits for your approval.</p>
+      </div>
+    </div>
+    <div class="asst-jump-anchor"><button type="button" id="asst-jump" class="asst-jump" hidden>Jump to latest</button></div>
+    <div id="asst-lowrisk" class="asst-lowrisk" hidden></div>
+    <div id="asst-context" class="asst-context"></div>
+    <div id="pb-chip" hidden></div>
+    <div id="asst-attachments" class="asst-attachments" hidden></div>
+    <div id="asst-grip" title="Drag to resize the message box. Double-click to reset."></div>
+    <form id="asst-form">
+      <textarea id="asst-input" rows="3" placeholder="Ask this tenant..." spellcheck="false"></textarea>
+      <div class="asst-actions">
+        <button type="button" id="asst-attach" class="btn-ghost" title="Attach a file to this message (or paste a screenshot)" aria-label="Attach a file">Attach</button>
+        <button type="button" id="asst-mic" class="btn-ghost" title="Dictate into this box. Nothing is sent until you press Send." hidden>Dictate</button>
+        <button type="button" id="asst-playbooks" class="btn-ghost pb-btn" title="Common admin routines">Playbooks</button>
+        <span id="asst-usage" class="asst-usage" title="Context used this session" hidden>
+          <span class="usage-bar"><span class="usage-fill"></span></span>
+          <span class="usage-pct">0%</span>
+        </span>
+        <button type="button" id="asst-compact" class="btn-ghost" title="Summarize and shrink the conversation so it uses less of the context window" hidden>Compact</button>
+        <span id="asst-status" class="asst-status"></span>
+        <span id="asst-voice" class="asst-voice" aria-live="polite" hidden></span>
+        <button type="button" id="asst-stop" class="btn-ghost" hidden>Stop</button>
+        <span id="asst-lowrisk-dictated" class="asst-lowrisk-dictated" role="alert" hidden><span class="lr-dict-text">Sending a dictated message ends the low-risk agreement, because dictated messages run in Approve mode.</span><button type="button" id="asst-lowrisk-dictated-send" class="btn-primary">Send anyway</button><button type="button" id="asst-lowrisk-dictated-cancel" class="btn-ghost">Cancel</button></span>
+        <span id="asst-lowrisk-hold" class="asst-lowrisk-hold" role="status" hidden></span>
+        <button type="submit" id="asst-send" class="btn-primary">Send</button>
+      </div>
+    </form>
+  </aside>
+
+  <!-- Profile terminals (src/terminals.js), docked under the blades between
+       the side panels. After #files and #assistant on purpose: the stylesheet
+       moves its edges in from theirs with sibling selectors. Each profile has
+       its own tabs; the shells run in main, and this panel only sends what is
+       typed and shows what comes back. The + menu opens downwards, inside the
+       panel, so the portal view above never covers it. -->
+  <section id="term-panel" hidden aria-label="Terminals">
+    <div id="term-grip" title="Drag to resize the terminals. Double-click to reset."></div>
+    <div class="term-head">
+      <div id="term-tabs" role="tablist" aria-label="Terminals of this profile"></div>
+      <button id="term-add" class="iconbtn" title="New terminal" aria-label="New terminal" aria-haspopup="true" aria-expanded="false">&#43;</button>
+      <span id="term-status" class="term-status" role="status" aria-live="polite"></span>
+      <button id="term-hide" class="iconbtn" title="Hide terminals (Ctrl+`)" aria-label="Hide terminals">&#10005;</button>
+      <div id="term-menu" class="term-menu" hidden role="menu" aria-label="New terminal"></div>
+    </div>
+    <p id="term-notice" class="term-notice" hidden>
+      <span class="term-notice-text">A terminal starts in this profile's folder but is not confined to it: it is a normal shell running as you. The Azure CLI (az, and Terraform through it) uses this profile's sign-in; Az PowerShell, Microsoft Graph PowerShell and azd keep your own. The assistant never sees it.</span>
+      <button id="term-notice-ok" class="btn-ghost" type="button">Got it</button>
+    </p>
+    <div id="term-views"></div>
+    <p id="term-empty" class="term-empty"></p>
+  </section>
+
+  <!-- Playbooks popover -->
+  <div id="pb-backdrop" class="pop-backdrop" hidden></div>
+  <div id="hist-backdrop" class="pop-backdrop" hidden></div>
+  <div id="hist-pop" class="popover" hidden role="dialog" tabindex="-1" aria-label="Past conversations">
+    <p class="pop-head">Past conversations</p>
+    <div id="hist-list"></div>
+  </div>
+  <div id="pb-pop" class="popover" hidden role="dialog" aria-label="Playbooks">
+    <input id="pb-search" type="text" placeholder="Search playbooks..." spellcheck="false" autocomplete="off" />
+    <p class="pop-head">Playbooks</p>
+    <p class="pop-sub">Pick a routine. It fills the box so you can set the target, then Send. Changes still need approval.</p>
+    <div id="pb-list"></div>
+  </div>
+
+  <!-- Assistant accounts popover -->
+  <div id="claude-backdrop" class="pop-backdrop" hidden></div>
+  <div id="claude-pop" class="popover" hidden role="dialog" tabindex="-1" aria-label="Assistant accounts">
+    <p class="pop-head" id="assistant-account-title">Claude accounts</p>
+    <p class="pop-sub">Each account keeps its own login. Switching is instant.</p>
+    <div id="claude-list"></div>
+    <form id="custom-api-form" class="custom-api-form" hidden>
+      <input id="custom-api-id" type="hidden" />
+      <label>Provider name<input id="custom-api-name" type="text" maxlength="80" placeholder="Inception" /></label>
+      <label>API base URL<input id="custom-api-url" type="url" placeholder="https://api.inceptionlabs.ai/v1" /></label>
+      <label>Model<input id="custom-api-model" type="text" maxlength="120" placeholder="mercury-2.5" /></label>
+      <label>API key<input id="custom-api-key" type="password" autocomplete="off" placeholder="Leave blank to keep saved key (same address only)" /></label>
+      <label>Context window (tokens)<input id="custom-api-window" type="number" min="0" step="1000" placeholder="Leave blank - read from the provider" /></label>
+      <label>Start script (optional)<input id="custom-api-start" type="text" maxlength="500" spellcheck="false" autocomplete="off" placeholder="Only for http://localhost - e.g. C:\LocalAI\start-server.ps1" /></label>
+      <label>Stop script (optional)<input id="custom-api-stop" type="text" maxlength="500" spellcheck="false" autocomplete="off" placeholder="Stops the server and frees its memory" /></label>
+      <label class="check"><input id="custom-api-reasoning" type="checkbox" /> Send reasoning effort</label>
+      <fieldset id="custom-api-levels" class="custom-api-levels">
+        <legend>Levels this provider accepts</legend>
+        <label class="check"><input type="checkbox" data-level="none" /> None (thinking off)</label>
+        <label class="check"><input type="checkbox" data-level="low" /> Low</label>
+        <label class="check"><input type="checkbox" data-level="medium" /> Medium</label>
+        <label class="check"><input type="checkbox" data-level="high" /> High</label>
+        <label class="check"><input type="checkbox" data-level="xhigh" /> Xhigh</label>
+        <label class="check"><input type="checkbox" data-level="max" /> Max (maximum reasoning)</label>
+      </fieldset>
+      <label class="check"><input id="custom-api-vision" type="checkbox" /> Send image attachments</label>
+      <label class="check"><input id="custom-api-parallel" type="checkbox" /> Allow several tool calls in one reply (off is safer)</label>
+      <div class="custom-api-actions">
+        <button type="submit" class="btn-primary">Save connection</button>
+        <button id="custom-api-new" type="button" class="btn-ghost">New</button>
+      </div>
+    </form>
+    <div class="pop-divider"></div>
+    <div class="claude-add-row">
+      <input id="claude-newname" type="text" spellcheck="false" placeholder="New account name, e.g. Work" />
+      <button id="claude-add" class="btn-primary">Add</button>
+    </div>
+  </div>
+
+  <!-- Profile popover -->
+  <div id="pop-backdrop" class="pop-backdrop" hidden></div>
+
+  <!-- Outside #banner deliberately. #bar is the window's drag region (the title
+       bar is hidden and drawn by us), and a div nested in it inherits that, so
+       this panel dragged the whole window and double-clicking it toggled
+       maximize. It is positioned over the stage, so it belongs at top level. -->
+  <!-- Why a voice press was refused. Top level and above the dialog backdrops,
+       so it is readable whatever is open, and it never hides the portal. -->
+  <div id="voice-notice" role="status" aria-live="polite" hidden></div>
+  <div id="update-notice" hidden>
+    <div id="update-notice-text"></div>
+    <div id="update-notice-actions">
+      <button id="update-notice-restart" class="ctl accent-ghost">Restart now</button>
+      <button id="update-notice-later" class="btn-ghost">Later</button>
+    </div>
+  </div>
+  <!-- The version chip's menu. The chip has always been the version indicator
+       and the manual update check; it is now also the way into the patch notes.
+       When a build is downloaded and waiting, the restart the chip used to
+       perform on a single click is the FIRST item here, focused on open, so it
+       is still one keystroke away and still the obvious thing to do. -->
+  <div id="update-pop" class="popover" hidden role="menu" aria-label="Version and updates">
+    <p class="pop-head" id="up-head">Microsoft Dev Console</p>
+    <button id="up-restart" class="pop-action up-primary" role="menuitem" hidden></button>
+    <button id="up-check" class="pop-action" role="menuitem">Check for updates</button>
+    <p id="up-state" class="up-state"></p>
+    <div class="pop-divider"></div>
+    <button id="up-whatsnew" class="pop-action" role="menuitem">What's new</button>
+    <button id="up-history" class="pop-action" role="menuitem">Patch history</button>
+  </div>
+
+  <!-- Patch notes: What's new for this build, and the full history. Not a
+       dialog: nothing is waiting on it, Escape or a click outside closes it,
+       and a running agent carries on underneath. -->
+  <div id="pn-backdrop" class="pop-backdrop" hidden></div>
+  <div id="pn-panel" hidden role="region" aria-label="Patch notes">
+    <div id="pn-top">
+      <div>
+        <p class="eyebrow">Patch notes</p>
+        <h2 id="pn-title"></h2>
+      </div>
+      <button id="pn-close" class="btn-ghost">Close</button>
+    </div>
+    <p id="pn-note"></p>
+    <div id="pn-list"></div>
+  </div>
+
+  <!-- First open after an update: what changed, covering EVERY version the
+       operator skipped, not only the newest. Deliberately a card and not a
+       dialog - it takes no focus, blocks nothing, and an agent mid-run keeps
+       running behind it. Outside #banner for the same reason as the update
+       notice: #bar is the window drag region. -->
+  <div id="patch-card" hidden role="status" aria-live="polite">
+    <div id="patch-card-top">
+      <p class="eyebrow" id="patch-card-eyebrow"></p>
+      <button id="patch-card-close" class="btn-ghost">Close</button>
+    </div>
+    <div id="patch-card-body"></div>
+    <div id="patch-card-actions">
+      <button id="patch-card-all" class="btn-ghost">All patch notes</button>
+      <button id="patch-card-ok" class="ctl accent-ghost">Got it</button>
+    </div>
+  </div>
+  <div id="profile-pop" class="popover" hidden role="menu" aria-label="Profiles">
+    <!-- The pencil puts the list into edit mode (reorder, hide) and reads Done
+         while it is there. Its content is drawn by renderProfileList. -->
+    <div class="pop-head-row">
+      <p class="pop-head">Profiles</p>
+      <button id="pp-arrange" class="pp-arrange" aria-label="Edit the profile list" title="Reorder profiles, or hide some from this menu"><span class="pp-ico pp-ico-pencil" aria-hidden="true"></span></button>
+    </div>
+    <div id="profile-list"></div>
+    <!-- Says so when main keeps nothing of a move or an eye, and the list snaps
+         back. Empty, and taking no room, the rest of the time. -->
+    <p id="pp-status" class="pp-status" role="status" aria-live="polite"></p>
+    <div class="pop-divider"></div>
+    <p class="pop-head">Microsoft sign-in</p>
+    <p id="pp-signin" class="pp-signin" aria-live="polite"></p>
+    <button id="pp-switch" class="pop-action" role="menuitem">Switch Microsoft account</button>
+    <button id="pp-signout" class="pop-action" role="menuitem">Sign out of Microsoft</button>
+    <div class="pop-divider"></div>
+    <button id="pp-folder" class="pop-action" role="menuitem">Open profile folder</button>
+    <button id="pp-new" class="pop-action" role="menuitem">New profile</button>
+    <button id="pp-edit" class="pop-action" role="menuitem">Edit current profile</button>
+    <button id="pp-delete" class="pop-action danger" role="menuitem">Delete current profile</button>
+  </div>
+
+  <!-- Profile editor modal -->
+  <div id="modal-backdrop" hidden>
+    <div id="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <p class="eyebrow" id="modal-eyebrow"></p>
+      <h2 id="modal-title"></h2>
+
+      <label class="fld" id="fld-name">Profile name
+        <input id="f-name" type="text" spellcheck="false" autocomplete="off" placeholder="Customer A, GCC High" />
+      </label>
+
+      <label class="fld">Tenant name <span class="dim">optional; the part before .onmicrosoft.com or .us. Needed for SharePoint admin.</span>
+        <input id="f-tenant" type="text" spellcheck="false" autocomplete="off" placeholder="contoso" />
+      </label>
+      <div class="fld-group" id="f-accounting-group" hidden>
+        <p class="fld-group-title">Time keeping</p>
+        <label class="check"><input id="f-timekeeping" type="checkbox" /> Measure agent time on this profile's tickets and send it to accounting for approval</label>
+        <label class="fld">Client ID <input id="f-accounting-client" type="number" min="1" step="1" placeholder="From Accounting / Clients" /></label>
+        <label class="fld">Engagement ID <input id="f-accounting-engagement" type="number" min="1" step="1" placeholder="From Accounting / Engagements" /></label>
+        <p class="dim" id="f-timekeeping-note" hidden></p>
+      </div>
+
+      <div class="fld-group">
+        <p class="fld-group-title">Saved sign-in <span class="dim" id="vault-note"></span></p>
+        <label class="fld">Sign-in email
+          <input id="f-user" type="text" spellcheck="false" autocomplete="off" placeholder="admin@contoso.onmicrosoft.com" />
+        </label>
+        <label class="fld">Password <span class="dim" id="pw-status"></span>
+          <input id="f-pass" type="password" autocomplete="off" placeholder="Stored encrypted on this PC" />
+        </label>
+        <div class="fld-row">
+          <label class="check"><input id="f-autofill" type="checkbox" /> Auto-fill this sign-in</label>
+          <button id="f-removepw" class="linkbtn" hidden>Remove saved password</button>
+        </div>
+        <!-- Its own block, not a .fld-row, so the hidden attribute is enough to
+             drop it for a kinded workspace: .fld-row sets display. -->
+        <div id="f-nosignin-row">
+          <div class="fld-row">
+            <label class="check"><input id="f-nosignin" type="checkbox" /> Don't prompt me to sign in</label>
+          </div>
+          <p class="fld-foot">For a profile with no tenant to sign in to. Nothing opens a Microsoft sign-in on its own; Switch Microsoft account in the profile menu still signs in.</p>
+        </div>
+        <p class="fld-foot">Passwords are encrypted with your Windows account key and kept apart from the browser session. Multi-factor prompts still need you.</p>
+      </div>
+
+      <div id="modal-actions">
+        <button id="modal-cancel" class="btn-ghost">Cancel</button>
+        <button id="modal-save" class="btn-primary">Save profile</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- The assistant's working notes for the profile on screen (src/notes.js).
+       Outside #stage like the editors around it, so a state push cannot tear
+       it down mid-edit. One entry per line; main checks a save by the same
+       rules the agent's notes_update meets and keeps it whole or not at all. -->
+  <div id="notes-editor-backdrop" hidden>
+    <div id="notes-editor" role="dialog" aria-modal="true" aria-labelledby="ne-title" tabindex="-1">
+      <p class="eyebrow" id="ne-eyebrow"></p>
+      <h2 id="ne-title">Working notes</h2>
+      <p class="fld-foot" id="ne-intro">The assistant reads these at the start of every conversation on this profile, and keeps them itself when you correct it or it learns a fix. They never override its rules or what you ask it now. One entry per line, plain text, at most 200 characters each and 2,000 in all. Never passwords, keys or client data.</p>
+      <label class="fld">Preferences <span class="dim">how you want things done here</span>
+        <textarea id="ne-preferences" rows="6" spellcheck="true"></textarea>
+      </label>
+      <label class="fld">Lessons <span class="dim">fixes for failures likely to recur</span>
+        <textarea id="ne-lessons" rows="6" spellcheck="true"></textarea>
+      </label>
+      <p class="fld-foot" id="ne-count" aria-live="polite"></p>
+      <p class="cal-problem" id="ne-error" role="alert" hidden></p>
+      <div id="ne-actions">
+        <button id="ne-cancel" class="btn-ghost" type="button">Cancel</button>
+        <button id="ne-save" class="btn-primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- The blade favorites of the cloud on screen (src/favorites.js), opened
+       from the Favorites menu and a tab's right-click. Outside #stage like the
+       editors around it, so a state push cannot tear it down mid-edit; the rows
+       are redrawn from each push, and main keeps a change whole or not at all. -->
+  <div id="fav-backdrop" hidden>
+    <div id="fav-editor" role="dialog" aria-modal="true" aria-labelledby="fav-title" tabindex="-1">
+      <p class="eyebrow" id="fav-eyebrow"></p>
+      <h2 id="fav-title">Favorites</h2>
+      <p class="fld-foot" id="fav-intro">Only https addresses. Microsoft admin pages of this cloud open signed in as the profile on screen; any other site, the other cloud's portals included, opens in the separate web browser session, like the Web browser tab. Every profile in this cloud shares this list.</p>
+      <div id="fav-list" role="group" aria-label="Favorites, in menu order"></div>
+      <div class="fld-group" id="fav-form">
+        <p class="fld-group-title" id="fav-form-title">Add a favorite</p>
+        <label class="fld">Name <span class="dim">optional; the site's host name is used when blank</span>
+          <input id="fav-name" type="text" maxlength="80" spellcheck="false" autocomplete="off" />
+        </label>
+        <label class="fld">Address
+          <input id="fav-url" type="text" spellcheck="false" autocomplete="off" placeholder="https://github.com/org/repo" />
+        </label>
+      </div>
+      <p class="cal-problem" id="fav-error" role="alert" hidden></p>
+      <div id="fav-actions">
+        <button id="fav-cancel" class="btn-ghost" type="button">Cancel</button>
+        <button id="fav-save" class="btn-primary" type="button">Add favorite</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dashboard calendar editor. Outside #stage, like the profile editor above:
+       state pushes redraw the Dashboard, and a dialog inside it would be torn
+       down mid-edit. Everything under "Will be written to Outlook" is drawn from
+       the same request object Save sends. -->
+  <div id="cal-editor-backdrop" hidden>
+    <div id="cal-editor" role="dialog" aria-modal="true" aria-labelledby="ce-title" tabindex="-1">
+      <p class="eyebrow" id="ce-eyebrow"></p>
+      <h2 id="ce-title"></h2>
+      <div class="asst-note" id="ce-readonly" hidden></div>
+
+      <label class="fld" id="ce-fld-mailbox">Outlook calendar
+        <select id="ce-mailbox"></select>
+      </label>
+
+      <label class="fld" id="ce-fld-subject">Subject
+        <input id="ce-subject" type="text" maxlength="255" spellcheck="false" autocomplete="off" />
+      </label>
+      <button id="ce-reveal" class="linkbtn" type="button" hidden>Show subject</button>
+
+      <div class="fld-row" id="ce-when">
+        <label class="fld">Date
+          <input id="ce-date" type="date" />
+        </label>
+        <label class="fld">Start
+          <select id="ce-start"></select>
+        </label>
+        <label class="fld">End
+          <select id="ce-end"></select>
+        </label>
+      </div>
+
+      <div class="fld-row" id="ce-opts">
+        <label class="fld">Show as
+          <select id="ce-showas"></select>
+        </label>
+        <label class="fld" id="ce-fld-reminder">Reminder
+          <select id="ce-reminder"></select>
+        </label>
+      </div>
+
+      <p class="asst-note" id="ce-overlap" hidden></p>
+
+      <div class="fld-group" id="ce-plan">
+        <p class="fld-group-title">Will be written to Outlook</p>
+        <div id="ce-plan-body"></div>
+      </div>
+
+      <p class="cal-problem" id="ce-error" hidden></p>
+      <p class="fld-foot" id="ce-hint" hidden></p>
+
+      <div id="ce-actions">
+        <button id="ce-delete" class="btn-ghost" type="button" hidden>Delete</button>
+        <button id="ce-cancel" class="btn-ghost" type="button">Cancel</button>
+        <button id="ce-save" class="btn-primary" type="button">Save</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="../../node_modules/@xterm/xterm/lib/xterm.js"></script>
+  <script src="../../node_modules/@xterm/addon-fit/lib/addon-fit.js"></script>
+  <script src="markdown.js"></script>
+  <script src="voice.js"></script>
+  <script src="core.js"></script>
+  <script src="favorites.js"></script>
+  <script src="patch-notes.js"></script>
+  <script src="calendar-grid.js"></script>
+  <script src="task-board.js"></script>
+  <script src="terminal-panel.js"></script>
+  <script src="long-conversation.js"></script>
+  <script src="assistant-panel.js"></script>
+  <script src="voice-controls.js"></script>
+  <script src="phone-control.js"></script>
+  <script src="service-health.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
