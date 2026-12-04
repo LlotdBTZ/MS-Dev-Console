@@ -8,7 +8,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/LlotdBTZ/flightdeck-public.git"
+    "url": "https://github.com/LlotdBTZ/MS-Dev-Console.git"
   },
   "scripts": {
     "start": "electron .",
