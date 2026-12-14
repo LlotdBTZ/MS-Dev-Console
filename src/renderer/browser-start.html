@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>New tab</title>
+  <style>
+    html, body { height: 100%; margin: 0; background: #1b1a19; color: #e6e6e6;
+      font-family: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif; }
+    .wrap { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; padding: 24px; box-sizing: border-box; }
+    h1 { font-weight: 600; font-size: 22px; margin: 0; letter-spacing: 0.3px; }
+    form { width: 100%; max-width: 620px; display: flex; gap: 8px; }
+    input { flex: 1; background: #0b0c0e; border: 1px solid #3b3a39; border-radius: 6px;
+      color: #fff; padding: 12px 14px; font-size: 16px; font-family: inherit; }
+    input:focus { outline: none; border-color: #2899f5; }
+    button { background: #0078d4; border: 1px solid #0078d4; color: #fff; border-radius: 6px;
+      padding: 12px 18px; font-size: 15px; font-family: inherit; cursor: pointer; }
+    button:hover { background: #2b88d8; }
+    .note { color: #a19f9d; font-size: 13px; max-width: 560px; text-align: center; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>Project browser</h1>
+    <form id="f">
+      <input id="q" type="text" placeholder="Search or enter an address" autofocus spellcheck="false" />
+      <button type="submit">Go</button>
+    </form>
+    <p class="note">This browser is kept separate from your Microsoft admin sign-in, so sites you visit here cannot see your tenant session. The assistant can still see this page when you ask it to look.</p>
+  </div>
+  <script>
+    document.getElementById('f').addEventListener('submit', function (e) {
+      e.preventDefault();
+      var v = document.getElementById('q').value.trim();
+      if (!v) return;
+      var url;
+      if (/^https?:\/\//i.test(v)) url = v;
+      else if (/^[\w-]+(\.[\w-]+)+(\/.*)?$/.test(v)) url = 'https://' + v;
+      else url = 'https://duckduckgo.com/?q=' + encodeURIComponent(v);
+      location.href = url;
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,28 @@
+# Line endings: LF in the repository and in the working copy, on every OS and
+# regardless of core.autocrlf. Git already stores everything here as LF; this
+# makes checkouts match, so editors and formatters stop flipping files between
+# LF and CRLF.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF, which cmd.exe and older PowerShell expect.
+*.bat  text eol=crlf
+*.cmd  text eol=crlf
+*.ps1  text eol=crlf
+*.psm1 text eol=crlf
+*.psd1 text eol=crlf
+
+# Binary: never normalized or diffed as text.
+*.png  binary
+*.jpg  binary
+*.jpeg binary
+*.gif  binary
+*.ico  binary
+*.icns binary
+*.pdf  binary
+*.docx binary
+*.xlsx binary
+*.zip  binary
+*.exe  binary
+*.dll  binary
+*.node binary
+*.bin  binary
