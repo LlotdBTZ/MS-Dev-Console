@@ -27,6 +27,7 @@ const workingNotes = require('./notes');
 // See src/tasks.js.
 const taskTracker = require('./tasks');
 const attachments = require('./attachments');
+const conversationSearch = require('./conversation-search');
 const silos = require('./silos');
 const azureCli = require('./azure-cli');
 const delegates = require('./delegates');
@@ -1438,7 +1439,7 @@ function retryAfterMs(value) {
 const FACTS_TTL_MS = 12 * 60 * 60 * 1000;
 const FACTS_TIMEOUT_MS = 4000;
 // Cap on one playbook_open reply. Set just above the largest single section in
-// the shipped catalog (Steps of user-lifecycle-offboarding, 15.9k chars) so a
+// the maintainer's catalog (about 15.9k chars) so a
 // one-section request is never truncated; asking for several at once can still
 // clip, which is the right pressure - open them as the work needs them.
 const PLAYBOOK_SECTION_CHARS = 16000;
@@ -3527,6 +3528,20 @@ class Assistant {
     }
     if (dirty) this._archiveIndexWrite(dir, index);
     return out.sort((a, b) => b.ts - a.ts);
+  }
+
+  // Search this profile's past conversations (src/conversation-search.js). The
+  // folder is the one listConversations reads, held to the engine and the
+  // account on screen, so the results are exactly conversations the picker
+  // could list and load. Titles come from the same rule as the list's.
+  searchConversations(profileId, query, engine = 'claude', opts = {}) {
+    const provider = this._engine(engine);
+    const account = this._account(provider, profileId);
+    const dir = this._archiveDir(profileId, provider, account);
+    return conversationSearch.searchArchives(dir, query, {
+      superseded: opts.superseded,
+      title: (data) => Assistant._archiveMeta(data).title,
+    }).then((r) => ({ ...r, results: r.results.map((it) => ({ ...it, engine: provider })) }));
   }
 
   // Make an archived conversation the current one (the current conversation is

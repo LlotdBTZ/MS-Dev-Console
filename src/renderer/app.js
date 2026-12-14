@@ -603,8 +603,8 @@ function pbcServesCloud(it) {
 }
 
 // Suite steps (see suiteSteps in src/playbooks.js) are listed inside their suite,
-// not under their categories: 28 GCCH greenfield steps interleaved with the
-// general playbooks made up nearly half the Library in GCC High. A search still
+// not under their categories: a build suite's steps interleaved with the
+// general playbooks can make up much of the Library. A search still
 // finds them, and this per-viewer switch puts them back in the categories.
 const PBC_STEPS_KEY = 'pbcShowSuiteSteps';
 let pbcShowSteps = false;
@@ -1114,7 +1114,7 @@ function renderPlaybookLibrary(filter) {
     if (hiddenByCloud > 1) note.textContent = hiddenByCloud + ' playbooks do not run in ' + pbcCloudName() + ' and are hidden.';
     list.appendChild(note);
   }
-  // Same for suite steps: say where they went, so a missing gcch-* playbook
+  // Same for suite steps: say where they went, so a missing step playbook
   // reads as "inside its suite" rather than as gone.
   if (hiddenAsSteps) {
     const note = document.createElement('div');

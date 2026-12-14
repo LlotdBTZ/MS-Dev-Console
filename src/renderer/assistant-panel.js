@@ -20,6 +20,10 @@ let logLastTop = 0; // where the last scroll left the log, to tell up from down
 // Each profile+engine pair is its own retained, independently-updating conversation.
 // convos: `${profileId}:${engine}` -> { el, curBubble, busy, loaded, attention }
 const convos = new Map();
+// Find in this conversation (see the find bar, further down). Declared here,
+// before anything can call showConvo or resetConvo, which clear it.
+const FIND_MAX = 1000; // marks drawn at most, so a two-letter query stays cheap
+const find = { query: '', hits: [], cur: -1, el: null, timer: null, refresh: null, fromSearch: false };
 let activePid = null;
 let activeEngine = 'claude';
 let assistantEngineChosen = false;
@@ -167,6 +171,8 @@ function showConvo(pid, engine = currentEngine()) {
     composerDictated = !!c.draftDictated && !!input.value.trim();
     voiceComposerChanged(true); // the dictation line described the other draft
   }
+  // The marks and the count belong to the conversation being left.
+  if (switching) closeFind();
   c.attention = false;
   for (const [id, cc] of convos) cc.el.hidden = id !== convoKey(pid, provider);
   $('asst-empty').hidden = c.el.children.length > 0;
@@ -1542,7 +1548,7 @@ function renderPlaybookList(filter) {
     e.textContent = 'No playbooks match.';
     list.appendChild(e);
   }
-  // Say where the steps went, so a missing gcch-* playbook does not read as gone.
+  // Say where the steps went, so a missing step playbook does not read as gone.
   if (hiddenAsSteps) {
     const n = document.createElement('div');
     n.className = 'pb-note';
@@ -1626,6 +1632,8 @@ function resetConvo(pid, engine = activeEngine) {
   stopThinking(pid, engine); // clear any running indicator/timer before wiping the DOM
   clearQueue(pid, engine); // a new chat must not resurrect messages queued for the old one
   const c = getConvo(pid, engine);
+  // Its marks go with the wiped log; the bar stays open for a new search.
+  if (find.el === c.el) { find.hits = []; find.cur = -1; find.el = null; renderFindCount(); }
   c.el.textContent = '';
   c.curBubble = null;
   c.loaded = true;
@@ -1965,6 +1973,7 @@ function addMsg(pid, role, text, engine = activeEngine) {
   }
   c.el.appendChild(wrap);
   if (pid === activePid && c.engine === activeEngine) scrollLog();
+  findConversationChanged(c); // an open find bar counts the new message too
   return bubble;
 }
 
@@ -3458,28 +3467,13 @@ function buildLongCard(pid, engine) {
 // ---- Past conversations: every New conversation archives the old one; the
 // history picker reloads any of them (and resumes its session where possible).
 async function openHistory() {
-  const list = $('hist-list');
-  list.textContent = '';
+  $('hist-search').value = '';
+  histSearchSeq++;
+  $('hist-list').textContent = '';
   const got = await askMain('Listing past conversations', () => window.cockpit.assistantConversations(activePid, activeEngine));
-  const items = Array.isArray(got) ? got : [];
-  if (!items.length) {
-    const e = document.createElement('p');
-    e.className = 'mbx-empty';
-    e.textContent = got && got.error ? got.error : 'No past conversations for this profile yet. New conversation (+) archives the current one here.';
-    list.appendChild(e);
-  }
-  for (const it of items) {
-    const b = document.createElement('button');
-    b.className = 'pop-action';
-    const t = document.createElement('span');
-    t.textContent = new Date(it.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' - ' + it.count + ' messages' + (it.resumable ? '' : ' (view only)');
-    const s = document.createElement('span');
-    s.className = 'pb-sum';
-    s.textContent = it.title;
-    b.append(t, s);
-    b.addEventListener('click', () => loadPastConversation(it.name));
-    list.appendChild(b);
-  }
+  histItems = Array.isArray(got) ? got : [];
+  histEmptyText = got && got.error ? got.error : 'No past conversations for this profile yet. New conversation (+) archives the current one here.';
+  renderHistList(histItems, histEmptyText);
   const r = $('asst-history').getBoundingClientRect();
   const pop = $('hist-pop');
   pop.hidden = false;
@@ -3488,18 +3482,21 @@ async function openHistory() {
   pop.style.top = Math.round(r.bottom + 6) + 'px';
   pop.style.bottom = 'auto';
   $('hist-backdrop').hidden = false;
-  // Into the list, so Tab and Enter work on the conversations rather than on
-  // the controls behind the backdrop. An empty list focuses the dialog.
-  const first = list.querySelector('button');
-  (first || pop).focus();
+  // Into the search box, so typing searches at once; Down or Enter moves on
+  // into the list, and Tab and Enter work on the conversations rather than on
+  // the controls behind the backdrop.
+  $('hist-search').focus();
 }
 function closeHistory() {
   const wasOpen = !$('hist-pop').hidden;
+  histSearchSeq++; // an answer still on its way is for a picker that is gone
+  clearTimeout(histTimer);
   $('hist-pop').hidden = true;
   $('hist-backdrop').hidden = true;
   if (wasOpen) $('asst-history').focus();
 }
-async function loadPastConversation(name) {
+// `findQuery`: the words a search found it by, for the find bar to open on.
+async function loadPastConversation(name, findQuery) {
   closeHistory();
   const pid = state && state.profile.id;
   if (!pid) return;
@@ -3518,10 +3515,329 @@ async function loadPastConversation(name) {
     $('asst-empty').hidden = c.el.children.length > 0;
     renderUsage(pid, engine);
     scrollLog(true);
+    if (findQuery) openFind(findQuery, { fromSearch: true });
   }
 }
 $('asst-history').addEventListener('click', openHistory);
 $('hist-backdrop').addEventListener('click', closeHistory);
+
+// ---- Find in this conversation (Ctrl+F, or the magnifier in the header).
+// Marks every match in the messages on screen and steps through them. What
+// counts as a match is src/renderer/find-text.js, the rule the search of past
+// conversations uses too, so a conversation that search lists opens with its
+// words found here. It searches the bubbles only, so the who-line, Copy
+// buttons, tool chips and approval cards never match. A bubble's text is read
+// across its formatting (a phrase half in bold is still one match), with a
+// line break between blocks so words of two paragraphs never run together; a
+// match that crosses formatting is marked piece by piece, and unwrapping puts
+// the text back exactly.
+// (FIND_MAX and the find state are declared at the top of the file.)
+
+// Elements that start a new line of text, so the words either side of them
+// are never read as one word.
+const FIND_BREAK = new Set(['P', 'LI', 'PRE', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'BLOCKQUOTE', 'TD', 'TH', 'TR', 'DIV', 'UL', 'OL', 'TABLE', 'BR', 'HR']);
+
+function findConvoEl() {
+  const c = activePid ? convos.get(convoKey(activePid, activeEngine)) : null;
+  return c ? c.el : null;
+}
+// Put the conversation's text back as it was before marking.
+function clearFindMarks() {
+  const parents = new Set();
+  for (const hit of find.hits) {
+    for (const m of hit) {
+      const parent = m.parentNode;
+      if (!parent) continue;
+      parent.replaceChild(document.createTextNode(m.textContent), m);
+      parents.add(parent);
+    }
+  }
+  for (const p of parents) p.normalize();
+  find.hits = [];
+  find.cur = -1;
+  find.el = null;
+}
+// One bubble's text as the find rule reads it, and where each text node sits
+// in it. A code block's Copy button is left out.
+function bubbleText(bubble) {
+  const walker = document.createTreeWalker(bubble, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
+    acceptNode: (n) => (n.nodeName === 'BUTTON' ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT),
+  });
+  let text = '';
+  const segs = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+    if (n.nodeType === Node.TEXT_NODE) {
+      segs.push({ node: n, start: text.length, end: text.length + n.data.length });
+      text += n.data;
+    } else if (FIND_BREAK.has(n.nodeName)) {
+      text += '\n';
+    }
+  }
+  return { text, segs };
+}
+// Wrap characters [s, e) of a text node in a mark; returns the mark.
+function wrapFindRange(node, s, e) {
+  const mid = s > 0 ? node.splitText(s) : node;
+  if (e - s < mid.data.length) mid.splitText(e - s);
+  const mark = document.createElement('mark');
+  mark.className = 'find-hit';
+  mid.parentNode.replaceChild(mark, mid);
+  mark.appendChild(mid);
+  return mark;
+}
+// Every match in the conversation, in reading order, each as the marks that
+// draw it (more than one when it crosses formatting).
+function markFindMatches(root, query) {
+  const hits = [];
+  for (const bubble of root.querySelectorAll('.msg .bubble')) {
+    if (hits.length >= FIND_MAX) break;
+    const { text, segs } = bubbleText(bubble);
+    const found = findMatches(text, query, FIND_MAX - hits.length);
+    const bubbleHits = [];
+    // From the last match back: splitText keeps the start of a node in the
+    // same node, so the offsets of earlier matches stay right.
+    for (let i = found.length - 1; i >= 0; i--) {
+      const [a, b] = found[i];
+      const marks = [];
+      for (let k = segs.length - 1; k >= 0; k--) {
+        const seg = segs[k];
+        if (seg.end <= a || seg.start >= b) continue;
+        marks.unshift(wrapFindRange(seg.node, Math.max(a, seg.start) - seg.start, Math.min(b, seg.end) - seg.start));
+      }
+      if (marks.length) bubbleHits.unshift(marks);
+    }
+    hits.push(...bubbleHits);
+  }
+  return hits;
+}
+function renderFindCount() {
+  const count = $('asst-find-count');
+  const n = find.hits.length;
+  count.classList.toggle('none', !!find.query && !n);
+  count.title = '';
+  if (!find.query) count.textContent = '';
+  else if (n) count.textContent = (find.cur + 1) + ' of ' + n + (n >= FIND_MAX ? '+' : '');
+  else if (find.fromSearch) {
+    // The search of past conversations read the saved words; the page draws
+    // them through markdown, which can still differ (a word inside a link's
+    // address, a table's markup).
+    count.textContent = 'Not on screen';
+    count.title = 'The search found these words in the saved conversation, but not in the text shown here. They may be inside a link address or other formatting.';
+  } else count.textContent = 'No matches';
+}
+// Run the query against the conversation on screen. `keepPlace` keeps the
+// current match where it was (a re-run after new output) instead of starting
+// at the newest match; `scroll` false leaves the chat where it is.
+function runFind(keepPlace, scroll = true) {
+  const prev = find.cur;
+  clearFindMarks();
+  find.query = normalizeFindQuery($('asst-find-input').value, 1);
+  const root = findConvoEl();
+  if (find.query && root) {
+    find.el = root;
+    find.hits = markFindMatches(root, find.query);
+    // Newest first, as a chat is read from the bottom up.
+    if (find.hits.length) find.cur = keepPlace && prev >= 0 ? Math.min(prev, find.hits.length - 1) : find.hits.length - 1;
+  }
+  showFindCurrent(scroll);
+}
+function showFindCurrent(scroll = true) {
+  find.hits.forEach((hit, i) => { for (const m of hit) m.classList.toggle('cur', i === find.cur); });
+  const hit = find.hits[find.cur];
+  if (hit && scroll) hit[0].scrollIntoView({ block: 'center' });
+  renderFindCount();
+}
+function stepFind(dir) {
+  // A streamed reply redraws its bubble, which drops the marks in it; marks
+  // that are no longer in the page mean the list is stale, so search again.
+  if (find.hits.some((hit) => !hit[0].isConnected) || find.el !== findConvoEl()) runFind(true);
+  if (!find.hits.length) return;
+  find.cur = (find.cur + dir + find.hits.length) % find.hits.length;
+  showFindCurrent();
+}
+// A message was added to the conversation on screen (a reply, a loaded
+// history): count and mark it too, once the burst is over, without moving the
+// chat. Messages drawn one by one when a conversation loads come as one burst.
+function findConversationChanged(c) {
+  if (!find.query || $('asst-find').hidden || !c || c.el !== findConvoEl()) return;
+  clearTimeout(find.refresh);
+  find.refresh = setTimeout(() => {
+    if (find.query && !$('asst-find').hidden) runFind(true, false);
+  }, 300);
+}
+// `opts.fromSearch`: opened on the words the search of past conversations
+// found, so No matches is worded for that (renderFindCount).
+function openFind(query, opts = {}) {
+  const bar = $('asst-find');
+  const input = $('asst-find-input');
+  bar.hidden = false;
+  if (typeof query === 'string') input.value = query;
+  find.fromSearch = !!opts.fromSearch;
+  input.focus();
+  input.select();
+  if (input.value.trim()) runFind();
+}
+function closeFind() {
+  clearFindMarks();
+  find.query = '';
+  find.fromSearch = false;
+  clearTimeout(find.timer);
+  clearTimeout(find.refresh);
+  const bar = $('asst-find');
+  if (bar.hidden) return;
+  const hadFocus = bar.contains(document.activeElement);
+  bar.hidden = true;
+  renderFindCount();
+  if (hadFocus) $('asst-input').focus();
+}
+$('asst-find-open').addEventListener('click', () => ($('asst-find').hidden ? openFind() : closeFind()));
+$('asst-find-close').addEventListener('click', closeFind);
+$('asst-find-next').addEventListener('click', () => stepFind(1));
+$('asst-find-prev').addEventListener('click', () => stepFind(-1));
+$('asst-find-input').addEventListener('input', () => {
+  find.fromSearch = false; // the words are the operator's own now
+  clearTimeout(find.timer);
+  find.timer = setTimeout(() => runFind(), 150);
+});
+$('asst-find-input').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    clearTimeout(find.timer);
+    // Enter right after typing runs the search that is still waiting; its
+    // first match is the step.
+    if (normalizeFindQuery($('asst-find-input').value, 1) !== find.query) runFind();
+    else stepFind(e.shiftKey ? 1 : -1); // Enter walks up the chat, to earlier messages
+  } else if (e.key === 'Escape') {
+    // preventDefault tells the document's Escape handler (app.js) that a
+    // layer was closed, so it does not also fold away the Files panel.
+    e.preventDefault();
+    closeFind();
+  }
+});
+// Ctrl+F opens the find bar while the assistant is on screen and the keyboard
+// is in it or nowhere in particular; a Ctrl+F typed into another field of the
+// app is left to that field.
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== 'f') return;
+  const panel = $('assistant');
+  if (!panel || panel.hidden) return;
+  const a = document.activeElement;
+  if (a && a !== document.body && !panel.contains(a)) return;
+  e.preventDefault();
+  openFind();
+});
+
+// ---- Search past conversations: the box at the top of the history picker.
+// main reads this profile's archives (src/conversation-search.js) and answers
+// with the conversations that match and a few snippets; choosing one loads it
+// as the list does and opens the find bar on the same words.
+let histItems = []; // the plain list, redrawn when the search box is emptied
+let histEmptyText = ''; // and what it said when it was empty, an error included
+let histTimer = null; // a search waiting for typing to pause
+let histSearchSeq = 0;
+
+function histEntry(it, onPick) {
+  const b = document.createElement('button');
+  b.className = 'pop-action';
+  const t = document.createElement('span');
+  t.textContent = new Date(it.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' - ' + it.count + ' messages' + (it.resumable ? '' : ' (view only)');
+  const s = document.createElement('span');
+  s.className = 'pb-sum';
+  s.textContent = it.title;
+  b.append(t, s);
+  b.addEventListener('click', onPick);
+  return b;
+}
+function renderHistList(items, emptyText) {
+  const list = $('hist-list');
+  list.textContent = '';
+  $('hist-status').hidden = true;
+  $('hist-head').textContent = 'Past conversations';
+  if (!items.length) {
+    const e = document.createElement('p');
+    e.className = 'mbx-empty';
+    e.textContent = emptyText;
+    list.appendChild(e);
+  }
+  for (const it of items) list.appendChild(histEntry(it, () => loadPastConversation(it.name)));
+}
+function renderHistResults(got, query) {
+  const list = $('hist-list');
+  list.textContent = '';
+  const results = Array.isArray(got.results) ? got.results : [];
+  const status = $('hist-status');
+  // Stopped early (the result cap or the time limit) means older
+  // conversations were never read, so an empty answer is not "none mention it".
+  if (got.error) {
+    $('hist-head').textContent = 'Search failed';
+    status.textContent = got.error;
+  } else if (!results.length && got.truncated) {
+    $('hist-head').textContent = 'No matches so far';
+    status.textContent = 'The search stopped before reading every past conversation, and none of the newer ones mentions "' + query + '". Older conversations were not searched.';
+  } else if (!results.length) {
+    $('hist-head').textContent = 'No matches';
+    status.textContent = 'No past conversation on this profile mentions "' + query + '". The conversation on screen is searched with Find (Ctrl+F).';
+  } else {
+    $('hist-head').textContent = 'Matching conversations';
+    status.textContent = got.truncated ? 'Showing the newest ' + results.length + ' matches; older conversations were not searched. Add words to narrow the search.' : '';
+  }
+  status.hidden = !status.textContent;
+  for (const it of results) {
+    const b = histEntry(it, () => loadPastConversation(it.name, query));
+    const first = b.firstChild;
+    first.textContent += ' - ' + it.hits + (it.hits === 1 ? ' match' : ' matches');
+    for (const sn of it.snippets || []) {
+      const line = document.createElement('span');
+      line.className = 'hist-snip';
+      const mark = document.createElement('mark');
+      mark.textContent = sn.match;
+      line.append((sn.role === 'user' ? 'You: ' : 'Assistant: ') + sn.before, mark, sn.after);
+      b.appendChild(line);
+    }
+    list.appendChild(b);
+  }
+}
+async function runHistSearch() {
+  histTimer = null;
+  const query = $('hist-search').value.replace(/\s+/g, ' ').trim();
+  const seq = ++histSearchSeq;
+  if (query.length < 2) {
+    renderHistList(histItems, histEmptyText);
+    return;
+  }
+  $('hist-status').hidden = false;
+  $('hist-status').textContent = 'Searching...';
+  let got;
+  try {
+    got = await window.cockpit.assistantSearchConversations(query, activePid, activeEngine);
+  } catch (err) {
+    got = { results: [], error: 'The search failed: ' + ((err && err.message) || err) };
+  }
+  // A later search, or the picker closing, made this answer stale.
+  if (seq !== histSearchSeq || $('hist-pop').hidden) return;
+  if (got && got.cancelled) return;
+  renderHistResults(got || { results: [] }, query);
+}
+$('hist-search').addEventListener('input', () => {
+  clearTimeout(histTimer);
+  histTimer = setTimeout(runHistSearch, 250);
+});
+$('hist-search').addEventListener('keydown', async (e) => {
+  if (e.key === 'Escape') { e.preventDefault(); closeHistory(); return; }
+  // Down or Enter moves into the list, so the keyboard alone can pick one.
+  if (e.key !== 'ArrowDown' && e.key !== 'Enter') return;
+  e.preventDefault();
+  // Pressed before typing paused: the list on screen is still the old one,
+  // and a second Enter would load a conversation that never matched. The
+  // waiting search runs now, and focus moves once its results are drawn.
+  if (histTimer) {
+    clearTimeout(histTimer);
+    await runHistSearch();
+    if ($('hist-pop').hidden || document.activeElement !== $('hist-search')) return;
+  }
+  const first = $('hist-list').querySelector('button');
+  if (first) first.focus();
+});
 
 // ---- Working notes: what the assistant keeps for itself about the profile on
 // screen (src/notes.js), its Preferences and Lessons, read at the start of

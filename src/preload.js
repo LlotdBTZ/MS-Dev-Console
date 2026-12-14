@@ -157,6 +157,7 @@ contextBridge.exposeInMainWorld('cockpit', {
   assistantReset: (pid, engine) => ipcRenderer.invoke('assistant-reset', { profileId: pid, engine }),
   assistantPlanUsage: (pid, refresh) => ipcRenderer.invoke('assistant-plan-usage', { profileId: pid, refresh: !!refresh }),
   assistantConversations: (pid, engine) => ipcRenderer.invoke('assistant-conversations', { profileId: pid, engine }),
+  assistantSearchConversations: (query, pid, engine) => ipcRenderer.invoke('assistant-search-conversations', { query, profileId: pid, engine }),
   assistantLoadConversation: (name, pid, engine) => ipcRenderer.invoke('assistant-load-conversation', { name, profileId: pid, engine }),
   assistantCompact: (pid, engine) => ipcRenderer.send('assistant-compact', { profileId: pid, engine }),
   // A profile's working notes (src/notes.js): read, and saved whole against

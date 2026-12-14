@@ -2205,7 +2205,7 @@ body.popout #asst-attachments { max-width: 1140px; margin-left: auto; margin-rig
 .pop-action:disabled { opacity: 0.4; }
 .pop-action:disabled:hover { background: transparent; }
 .pop-action.danger:hover { background: rgba(226, 96, 110, 0.14); color: var(--danger); }
-#pb-search { width: 100%; box-sizing: border-box; margin-bottom: 6px; padding: 6px 8px; background: var(--panel-3); border: 1px solid var(--edge); border-radius: 6px; color: var(--fg); font-size: 13px; }
+#hist-search, #pb-search { width: 100%; box-sizing: border-box; margin-bottom: 6px; padding: 6px 8px; background: var(--panel-3); border: 1px solid var(--edge); border-radius: 6px; color: var(--fg); font-size: 13px; }
 .pb-cat-head { font-size: 10.5px; letter-spacing: 1px; text-transform: uppercase; color: var(--fg-mute); padding: 8px 6px 3px; }
 .pop-action .pb-sum { display: block; font-size: 11px; color: var(--fg-mute); }
 .pb-note { font-size: 11px; color: var(--fg-mute); font-style: italic; padding: 8px 6px 2px; }
@@ -2852,3 +2852,18 @@ body.popout #term-panel { display: none !important; }
 .term-view[hidden] { display: none; }
 .term-empty { padding: 14px 16px; font-size: 13px; color: var(--fg-mute); }
 .term-empty[hidden] { display: none; }
+
+/* Find in this conversation (assistant-panel.js, find bar). Sits between the
+   header and the log, so it never covers a message. */
+.asst-find { display: flex; align-items: center; gap: 4px; padding: 6px 16px; border-bottom: 1px solid var(--edge); background: var(--panel-2); }
+.asst-find[hidden] { display: none; }
+#asst-find-input { flex: 1; min-width: 0; padding: 5px 8px; background: var(--panel-3); border: 1px solid var(--edge); border-radius: 6px; color: var(--fg); font-size: 13px; }
+.asst-find-count { font-size: 12px; color: var(--fg-mute); min-width: 64px; text-align: right; white-space: nowrap; }
+.asst-find-count.none { color: var(--danger); }
+mark.find-hit { background: rgba(255, 214, 0, 0.3); color: inherit; border-radius: 2px; }
+mark.find-hit.cur { background: var(--amber); color: #fff; }
+/* Past conversation search results: the matched words, marked by an element. */
+.hist-status { font-size: 12px; color: var(--fg-mute); margin: 2px 4px 6px; }
+.hist-status[hidden] { display: none; }
+.pop-action .hist-snip { display: block; font-size: 11px; color: var(--fg-dim); margin-top: 3px; overflow-wrap: anywhere; }
+.pop-action .hist-snip mark { background: rgba(255, 214, 0, 0.3); color: inherit; border-radius: 2px; }

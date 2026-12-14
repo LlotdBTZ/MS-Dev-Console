@@ -118,7 +118,9 @@ built-ins, so they add no dependencies.
   window, that saved sign-in is available and New profile enables its sign-in email and
   password fields, that the file panel opens, that the Playbook Center Library and the assistant's
   Playbooks list collapse, search and hide suite steps as intended, that the long-conversation
-  card appears and goes away as intended, that the profile menu and chip show another
+  card appears and goes away as intended, that the find bar (Ctrl+F) marks, steps through and
+  restores a conversation's text and the Past conversations search answers from both windows,
+  that the profile menu and chip show another
   profile's assistant status (working, waiting for approval, finished, stopped) using a
   stand-in profile, and that neither window logs an error. Needs a desktop
   session. It sets `FLIGHTDECK_DEV_ROOT` to an empty temp folder (see the top of

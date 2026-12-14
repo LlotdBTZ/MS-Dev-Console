@@ -18,6 +18,27 @@ A section with an empty body is a build that was published with no notes at
 all. Those are kept rather than dropped: the version and the date are still
 history, and the app says no notes were published for them.
 
+## 3.7.39  (2026-12-09)
+
+You can now search the assistant's messages.
+
+- Find in this conversation: press Ctrl+F, or the magnifier in the assistant
+  header, to open a find bar above the chat. It highlights every match and
+  shows how many there are. Enter goes to the earlier match, Shift+Enter to the
+  later one, and Esc closes it. It finds a phrase even when part of it is bold,
+  and it counts new replies that arrive while it is open.
+- Search past conversations: the Past conversations list now opens with a
+  search box. It lists the conversations that mention your words, with a few
+  lines around each match. Choosing one loads it and opens the find bar on the
+  same words.
+- The search only looks through what you and the assistant wrote, in the
+  profile, engine and account on screen. It never reaches another tenant's
+  conversations.
+- A search through a very long history stops after the newest 30 matches or a
+  few seconds, and says that older conversations were not searched.
+- Bundled components are updated: the Claude engine, Electron 45.6.1 and Codex
+  0.174.0. Nothing should change in how they work.
+
 ## 3.7.38  (2026-12-04)
 
 The assistant checks Microsoft Learn before it answers, and shows you the page.
@@ -197,64 +218,27 @@ conversation and tenant as before; nothing is carried between them.
 
 ## 3.7.25  (2026-11-25)
 
-The Sentinel alert check and incident triage playbook (version 6) works through
-a queue much faster. It counts open incidents with a query instead of paging
-through every incident, so a long backlog no longer overwhelms it, and it starts
-triage with two batch queries that show every incident's alerts and how each
-rule's incidents were closed before. It runs independent reads together, closes
-still-active incidents last, and asks you to re-approve only what changed when
-an incident picks up more of the same alerts. It also handles rules that read
-another workspace and alerts that name only an object id. After each sweep it
-records the patterns it confirmed (admin accounts, VPN addresses, management
-agents) in the tenant ledger, so the next run checks them instead of finding
-them again. The KQL library adds queries for Key Vault access, Graph activity,
-network security group and JIT changes, Conditional Access changes, scheduled
-tasks, software installs and failed sign-ins.
+Playbook library update (the library is not part of this public copy).
 
 ## 3.7.24  (2026-11-20)
 
-The Sentinel alert check and incident triage playbook now handles profiles in
-Auto-run, where no approval card appears. There, the agent closes, comments on
-or changes an incident only after you approve that exact change in chat, and it
-quotes your approval on the sweep ticket before it writes. A general "go ahead"
-is not enough, and it asks again if your reply is unclear. The tenant ledger may
-now note how often a known-noisy rule fires (an approximate rate with its date),
-because that is the evidence for tuning it; individual incidents still stay out.
+Playbook library update (the library is not part of this public copy).
 
 ## 3.7.23  (2026-11-20)
 
-The Sentinel alert check and incident triage playbook is stricter about
-evidence. An empty query result only counts once the query has been shown to
-find something and the fields it searches are actually filled in; otherwise
-the incident says "not verified" instead of "not found". When an alert names no
-host or account, the agent reads the rule's own query and rebuilds it to see
-what fired. Every proposal now shows a confidence level and what was not
-verified, and incidents someone else already owns are proposed to stay open.
-Before closing, the agent checks that no new alert joined and the owner has
-not changed since you approved, and closing comments stay plain: verdict, what
-fired, and the evidence. A new KQL library ships with the playbook, with
-evidence queries by alert type and common KQL mistakes to avoid.
+Playbook library update (the library is not part of this public copy).
 
 ## 3.7.22  (2026-11-20)
 
-The Sentinel playbook is now one playbook: "Sentinel alert check and incident
-triage" (it replaces the Sentinel incident triage sweep). It starts with a
-read-only check of the signed-in tenant - open incidents by severity, recent
-and recurring alerts, alerts that never became an incident, and whether alert
-and sign-in data is still arriving - and stops there when there is nothing to
-work. When there is a queue it offers to triage it, and only goes on when you
-say so. The sweep ticket is opened only once triage starts, and a new lookback
-setting (default 24h) sets how far back "recent" reaches. If you wrote your own
-Sentinel alert check playbook, you can delete it now.
+Playbook library update (the library is not part of this public copy).
 
 ## 3.7.21  (2026-11-19)
 
-The assistant's Playbooks list now works like the Playbook Center: the 28 GCC
-High greenfield steps are listed inside their greenfield suite
-instead of under their categories, so the list no longer offers one step of
-that build to run on its own by accident. Search still finds them, labelled
-with the suite they belong to, and "Show suite steps" in the Playbook Center
-lists them again in both places.
+The assistant's Playbooks list now works like the Playbook Center: a suite's
+steps are listed inside their suite instead of under their categories, so the
+list no longer offers one step of a build to run on its own by accident.
+Search still finds them, labelled with the suite they belong to, and "Show
+suite steps" in the Playbook Center lists them again in both places.
 
 ## 3.7.20  (2026-11-19)
 
@@ -265,10 +249,9 @@ opens every section with a match. Each playbook is one compact row with its
 phase, version and what it needs first, and the full summary shows when you
 hover or search.
 
-The 28 GCC High greenfield steps are now listed inside their greenfield
-suite, in run order, instead of under their categories. Search
-still finds them, and "Show suite steps" lists them under their categories
-again.
+A suite's steps are now listed inside their suite, in run order, instead of
+under their categories. Search still finds them, and "Show suite steps"
+lists them under their categories again.
 
 ## 3.7.19  (2026-11-19)
 
@@ -367,8 +350,8 @@ unchecked. Queries now read the workspace with no approval card, in the
 background too, and come back as readable rows. Queries that would make the
 service fetch from an outside address are refused before they are sent.
 
-The Sentinel incident triage sweep now uses it, so its evidence queries no
-longer ask for approval one at a time.
+Playbooks that run evidence queries now use it, so those queries no longer
+ask for approval one at a time.
 
 Reading Sentinel incidents through Azure is now treated like reading
 security alerts through Graph: their text may have been written by whoever
@@ -376,20 +359,7 @@ caused the alert, and the assistant handles it that way.
 
 ## 3.7.11  (2026-11-17)
 
-New playbook: Sentinel incident triage sweep (security). It works a client's
-open Microsoft Sentinel incident queue in one run instead of one incident at
-a time. It reads every open incident and the evidence behind it, groups
-repeats, and gives you a table of proposed classifications with the reason
-for each. It closes only the ones you approve, with the classification,
-reason, comment and you as owner set, and hands anything that looks
-malicious to the incident-search or threat-hunting playbooks on its own
-ticket. Noise that keeps coming back gets a proposal for a narrow automation
-rule that expires within 90 days, created only if you agree. The sweep is
-recorded on one ticket.
-
-The evidence queries still run through the Azure CLI in the shell, so in
-Approve mode each one asks for approval, and the sweep cannot run in the
-background yet.
+Playbook library update (the library is not part of this public copy).
 
 ## 3.7.10  (2026-11-17)
 
@@ -892,14 +862,10 @@ Assistant and engines:
   assistant again. A fault in building that prompt dropped it silently, so the
   run got only your message.
 
-Playbooks: the Conditional Access, PIM, Defender, Exchange mail flow, Intune,
-AI Foundry, hub-spoke, golden image, branding, threat hunting, Teams and
-Purview playbooks were corrected where they would have failed or done the
-wrong thing. Steps now use only what Flightdeck can actually run (no Teams,
+Playbooks were corrected where they would have failed or done the wrong
+thing. Steps now use only what Flightdeck can actually run (no Teams,
 SharePoint or Security and Compliance PowerShell session exists, and those
-connects are refused at once), and the hub-spoke network names follow the
-naming standard. On an estate built with the old hub-spoke composition, set
-each subnet's nsg_name to the NSG's current name before the next plan.
+connects are refused at once).
 
 Also fixed: the popped-out assistant (closing, docking, off-screen windows),
 voice input toggling, update checks that stuck at Checking, Escape and focus in
@@ -1535,7 +1501,7 @@ Fixes a failure where an assistant run could keep going after Flightdeck had los
 Two fixes for agents working in GCC High.
 
 - Exchange PowerShell: ps_connect_exchange failed with AADSTS65002, a preauthorization refusal, because the Exchange token was requested as the Azure CLI client. Exchange Online is a first-party resource, so which client may hold a token for it is Microsoft's decision and no consent or elevation can change it. Flightdeck now asks as the client the ExchangeOnlineManagement module itself uses. Existing profiles re-authorize silently against their current session.
-- Playbooks: the library folder is now readable on every run, not only after you pick a playbook from the list. An agent that found its own playbook could previously read the guide and then be denied the files that guide told it to open, which is what stopped the Intune suites from importing their policy exports.
+- Playbooks: the library folder is now readable on every run, not only after you pick a playbook from the list. An agent that found its own playbook could previously read the guide and then be denied the files that guide told it to open.
 
 ## 2.40.0  (2026-09-03)
 
@@ -1543,8 +1509,6 @@ Fixes a bug that blocked every tenant-changing action for operators running the 
 
 - Codex: writes are unblocked again. Since 2.39.0, graph_write, azure_write, portal actions and PowerShell were refused before reaching Microsoft, with "MCP tool call requires approval, but approval policy is never", even after the change had been approved on a Flightdeck card. The setting meant to permit them was not a real setting and parsed into nothing. Flightdeck's own approval gate is unchanged and still raises every card.
 - Portals: Microsoft Foundry added under a new AI group. ai.azure.com in Commercial, ai.azure.us in GCC High.
-- Playbooks: new ai/foundry-agents-workflows, for designing and building agents and workflows on an existing Foundry project. Keyless, on your own Entra sign-in.
-- Playbooks: the GCC High greenfield suite no longer reads "run all 28 members" as consent to run the three Intune add-on modules. They are off unless you name the module or its devices.
 
 ## 2.39.0  (2026-09-03)
 
@@ -1558,11 +1522,7 @@ Each tool now describes itself honestly: the reads say they read, tools that wri
 
 ## 2.38.0  (2026-09-02)
 
-Fixes the Intune policy exports not appearing in your Playbooks folder.
-
-The 27 policy files shipped inside 2.36.0 and 2.37.0 but never got copied into Documents\Flightdeck\Playbooks, so there was nothing to see and nothing for the agent to import. Two causes: the folder was excluded from the seeding step, and the playbooks pointed at a path that only exists in the source repo rather than one that resolves from where the agent works.
-
-After updating, the files appear at Documents\Flightdeck\Playbooks\intune-exports\ - windows and macos subfolders, plus MANIFEST.json with a SHA-256 for each so the agent can confirm a file is unmodified before importing it into a tenant.
+Fixes shipped library files not being copied into your Playbooks folder (the library is not part of this public copy).
 
 ## 2.37.0  (2026-09-02)
 
@@ -1577,12 +1537,7 @@ The safeguards, because 'this is only navigation' is a claim:
 
 ## 2.36.0  (2026-09-02)
 
-The Intune policy exports now ship with the app, and importing one no longer quietly unassigns it.
-
-- 27 policy exports (16 Windows and core, 11 macOS) ship in the library, byte-identical to the versions supplied, with a SHA-256 recorded for each. The agent checks the hash before importing: these go into a client tenant verbatim, so a file that does not match has been edited and must not be used.
-- IMPORTING DOES NOT ASSIGN. None of the exports carry a group assignment, so an imported policy applies to nothing until it is assigned - and re-importing over a policy that was already working strips the assignment it had, while the console shows a correctly named policy protecting zero devices. The importing playbooks now capture the existing assignment first, import exactly, assign, and read the assignment back to confirm it resolves to a real device count.
-- Windows and core policies assign to GRP-VirtualDesktop-Devices, macOS to GRP-Endpoint-Devices. Not interchangeable: the Cloud PC group matches on a CPC name prefix that no Mac has.
-- The Unified Audit Log procedure is carried in the playbook rather than linked, including the GCC High environment parameter and the 30 to 60 minute wait before the setting reads back.
+Playbook library update (the library is not part of this public copy).
 
 ## 2.34.0  (2026-09-02)
 
@@ -1596,12 +1551,10 @@ A step whose setting was already correct is still reported as done, never skippe
 
 ## 2.33.0  (2026-09-02)
 
-Verification between changes, scrolling, and a fidelity audit of the GCC High playbooks.
+Verification between changes, and scrolling.
 
 - ONE CHANGE AT A TIME. After any change to a tenant, the next one is refused until the agent has read that setting back from the service and you have acknowledged what it found. The acknowledgement says what was changed, what the tenant actually returned, and what is now different for users, and it lands on the ticket. It holds in auto mode, and the agent cannot clear its own gate. Built for greenfield builds, where thirty changes land in sequence and nothing else made anyone look in between.
 - Agents can scroll a portal page. The element map only ever covered about one screen, so on a long Intune or Purview blade everything below the fold was unreachable and invisible.
-- Checked whether the playbooks actually follow their source workbook, setting by setting: 3,120 rows audited, and the core build has no gaps. Six settings were being carried by reference rather than by value - the step pointed at the portal pane instead of naming what to set - and those now state their values.
-- Fixed a tool bug that had been hiding evidence from the playbook authors: workbook comments were truncated at 1400 characters with no marker, and the version-history rows are the longest comments in the sheet.
 
 ## 2.32.0  (2026-09-02)
 
@@ -1610,10 +1563,6 @@ Agents can now scroll an admin portal page.
 - The element map an agent works from only covered about one screen, and nothing moved the viewport, so on a long Intune or Purview blade every setting below the fold was unreachable and invisible. portal_scroll takes down, up, top, bottom, or brings a known element into view, and it handles the nested scrolling panels Azure, Intune and Purview actually use rather than the page itself.
 - It changes nothing, so it needs no ticket and no approval. Scheduled background runs still cannot touch your live portal view.
 - It tells the agent when the page did not move, so it stops instead of scrolling the same list forever.
-
-Playbook library:
-- Fixed a tool bug that had been hiding evidence from the playbook authors: row comments in the source workbook were cut at 1400 characters with no marker, and the version-history rows are the longest comments in the workbook. Several settings recorded as unresolvable source conflicts turn out to be settled outright by text nobody could see.
-- Applied your six rulings across the library, and bumped all 94 remediated playbooks so the dates on their cards are honest.
 
 ## 2.31.0  (2026-09-02)
 
@@ -1626,7 +1575,7 @@ The Playbook Center agent can now read a held-back playbook update and recommend
 
 ## 2.30.0  (2026-09-02)
 
-The adversarial review of the playbook library is closed: 99 of 99 files, 537 of 537 findings, every one verified against Microsoft Learn or the source workbook before it was acted on, and every edit adversarially audited afterwards. Includes the five cross-cutting sweeps, which found problems only a cross-file view could catch - a device group whose two modules evict each other's devices, an access review owned by a mailbox that cannot sign in to action it, and a tenant-wide enrollment setting silently overwritten by an add-on.
+Playbook library update (the library is not part of this public copy).
 
 ## 2.29.0  (2026-09-02)
 
@@ -1634,7 +1583,7 @@ Every change to a tenant is now tracked in a ticket. graph_write, azure_write, p
 
 ## 2.28.0  (2026-09-01)
 
-Azure resource naming: every Terraform composition and playbook now names resources resourcetype-appname-environment-location-instance, for example afw-hub-prod-usgovvirg-01. The cloud selector is gone from the compositions: location is the one required input and decides the cloud, environment is prod or dev, and every name variable is an override with the pattern as its default. The doctrine carries the rule and a test enforces it across the library. Existing tfvars files that still set environment to a cloud value fail validation with a message pointing at location.
+Playbook library update (the library is not part of this public copy).
 
 ## 2.27.0  (2026-09-01)
 
@@ -1642,15 +1591,13 @@ Shipped playbook fixes now merge into playbooks you edited when the changes do n
 
 ## 2.26.0  (2026-09-01)
 
-Completes the GCC High greenfield playbook suite: all 29 members remediated and adversarially audited, including a positive-control break-glass proof in the Conditional Access playbook. Playbook Center now tells you when an update was held back because you edited a playbook, shows the diff, and lets you take the shipped version (yours is backed up first) or keep yours. Conditional Access safety checks now cover the GCC High CA playbook.
+Playbook Center now tells you when an update was held back because you edited a playbook, shows the diff, and lets you take the shipped version (yours is backed up first) or keep yours.
 
 ## 2.25.1  (2026-09-01)
 
 Playbook updates now actually reach you.
 
 Until this release, the playbook library only ever gained NEW files. A playbook that already existed on your machine was never updated again, and a suite never gained even a new file - so every fix shipped after your first run stayed invisible, and the assistant kept executing whatever version was current on the day you installed.
-
-That meant the entire adversarial-review remediation - 17 critical fixes and 144 findings across 21 playbooks - was reaching nobody. Including the GCC High Exchange transport rule that bounces ALL outbound external mail, which was still documented as create-then-enable.
 
 Builtin playbooks and suites now track the shipped copy, the way the doctrine already did. Anything you edited yourself is kept and reported rather than overwritten. On this first update, where an older shipped file and your own edit cannot be told apart, your version is saved beside the new one as <name>.pre-2.25.1.bak.
 
@@ -1661,12 +1608,6 @@ App fixes
 - The assistant engine is now per profile. It was a single global setting, so choosing Codex in one tenant switched every other profile too - and because transcripts are stored per engine, that swapped the visible conversation out from under whoever was mid-task elsewhere.
 - Codex no longer refuses reads that actually succeeded. Its prompt claimed every cockpit tool was approval-gated, which is false - only the tools that change something raise a card. Sitting next to an approval policy of never, that read as do not bother, so Codex would call the cross-engine handoff, receive the brief, and then report it as blocked.
 - Update checks now run hourly instead of every six hours, and when a build is downloaded and ready you get a desktop notification. Once per version - it will not nag you every hour about a build you have not restarted into yet. Clicking it brings Flightdeck forward, where the restart control is.
-
-Playbook library
-
-- Conditional Access safety gains a fifth mandatory rule: prove your OWN access survives a policy before enforcing it, separately from break-glass. The library protected the emergency account everywhere and the operator nowhere. Break-glass credentials are held offline by design, so they do not rescue the admin who locks themselves out half way through their own rollout.
-- 21 playbooks remediated against the adversarial review, 144 findings closed, with the GCC High greenfield suite prioritised.
-- Several real hazards fixed along the way, including a transport rule that would have bounced all outbound external mail, a deny policy that would have broken every existing PIM eligibility on next activation, and a break-glass duplicate check that could not run and so silently reported no account found.
 
 ## 2.24.0  (2026-09-01)
 
@@ -1680,11 +1621,9 @@ Why it matters: a transcript records that the assistant SAID it disabled 14 gues
 
 ## 2.23.0  (2026-09-01)
 
-Cross-engine handoff, and 17 critical playbook corrections.
+Cross-engine handoff.
 
 HANDOFF. When one assistant engine runs out of usage mid-task, the other can now pick up. The receiving engine reads the previous engine's conversation itself and builds a brief - the request that was never answered, the recent exchanges, and a compressed trace of what came before - rather than replaying a transcript that would fill its context window. It is presented as history to verify, not as fact, because the previous engine may have been interrupted part way through a change.
-
-PLAYBOOK CORRECTIONS, all 17 criticals from the adversarial review, each re-verified before editing. Highlights: an Exchange rule that rejects nearly all outbound external mail is now created disabled as its source instructs; the GCC High MDM discovery URL was missing a path segment; two collections promised controls no member implements; Teams live events and the Entra ID Protection legacy risk policies are both retiring or retired and are now flagged as such; and several Gov feature-availability claims are now verified against the tenant rather than asserted.
 
 ## 2.22.3  (2026-09-01)
 
@@ -1739,13 +1678,7 @@ Targets the dead click band near the top of portal pages on multi-monitor, mixed
 
 ## 2.21.3  (2026-08-31)
 
-GCC High greenfield playbook suite updated to a newer source workbook.
-
-- The kit's structure is now faithfully modular: a virtual-desktop-first core plus add-on modules applied only when the engagement calls for them.
-- Purview information protection rewritten: exact CUI content marking for the four core labels, the restructured publishing policies, and the complete CUI Sub-Labels add-on - a parent label plus 56 NARA category sub-labels with encryption.
-- Three new playbooks for the hardware add-on modules: physical Windows endpoints (BitLocker, print restriction, endpoint firewall), macOS (Apple Business Manager enrollment and the eight Defender permission profiles), and mobile (Android/iOS restrictions and compliance).
-- Ten playbooks updated to v2 with conflicts resolved by the source's own change history, including the reversal of the auto-reply/forwarding block and the Safe Attachments domain-wide rescope.
-- 28 collection members, 539 playbook checks.
+Playbook library update (the library is not part of this public copy).
 
 ## 2.21.2  (2026-08-31)
 

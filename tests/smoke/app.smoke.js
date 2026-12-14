@@ -482,6 +482,79 @@ async function run(main, restore) {
   check('main: wrap-up fills an empty box only', long.filled === true && long.kept === true);
   check('main: Not now removes the card until the conversation grows', long.dismissed === true && long.staysAway === true);
 
+  // Find in this conversation (the find bar in assistant-panel.js), on two
+  // messages drawn into the conversation on screen and removed afterwards.
+  // Nothing is sent or saved. In the popout, which is where the assistant is
+  // on screen while the smoke runs (the main window's panel is hidden then).
+  const found = await pop.evaluate(`(async () => {
+    const c = getConvo(activePid, activeEngine);
+    const before = c.el.children.length;
+    const key = (target, k, extra) => target.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true, ...extra }));
+    addMsg(activePid, 'user', 'Smoke: check the Zebra policy', activeEngine);
+    addMsg(activePid, 'assistant', 'The **zebra** policy is on, and zebra rules apply.', activeEngine);
+    const added = Array.from(c.el.children).slice(before);
+    const texts = added.map((m) => m.querySelector('.bubble').innerHTML);
+    if (document.activeElement) document.activeElement.blur(); // the keyboard nowhere in particular
+    key(document, 'f', { ctrlKey: true });
+    const input = document.getElementById('asst-find-input');
+    const out = { opened: !document.getElementById('asst-find').hidden && document.activeElement === input };
+    input.value = 'ZEBRA';
+    runFind();
+    out.marks = c.el.querySelectorAll('mark.find-hit').length;
+    out.count = document.getElementById('asst-find-count').textContent;
+    out.curLast = find.cur === find.hits.length - 1;
+    key(input, 'Enter');
+    out.stepped = find.cur === find.hits.length - 2 && c.el.querySelectorAll('mark.find-hit.cur').length === 1;
+    // A phrase across formatting ("**zebra** policy") is one match, marked
+    // in two pieces.
+    input.value = 'zebra   policy';
+    runFind();
+    out.across = find.hits.length === 2 && find.hits.some((h) => h.length === 2);
+    // A message added while the bar is open is counted too, without a keypress.
+    addMsg(activePid, 'user', 'one more zebra policy', activeEngine);
+    added.push(c.el.lastElementChild);
+    texts.push(c.el.lastElementChild.querySelector('.bubble').innerHTML);
+    await new Promise((res) => setTimeout(res, 700));
+    out.refreshed = find.hits.length === 3 && document.getElementById('asst-find-count').textContent.endsWith('of 3');
+    input.value = 'no such words';
+    runFind();
+    out.none = document.getElementById('asst-find-count').textContent;
+    input.value = 'zebra';
+    runFind();
+    key(input, 'Escape');
+    out.closed = document.getElementById('asst-find').hidden && !c.el.querySelector('mark.find-hit');
+    out.restored = added.every((m, i) => m.querySelector('.bubble').innerHTML === texts[i]);
+    for (const m of added) m.remove();
+    $('asst-empty').hidden = c.el.children.length > 0;
+    return out;
+  })()`);
+  check('popout: Ctrl+F opens the find bar', found.opened === true, JSON.stringify(found));
+  check('popout: find marks every match, case-insensitive, newest first', found.marks === 3 && found.count === '3 of 3' && found.curLast, JSON.stringify(found));
+  check('popout: Enter steps to the earlier match', found.stepped === true);
+  check('popout: a phrase across bold text is one match', found.across === true, JSON.stringify(found));
+  check('popout: a message added while find is open is counted', found.refreshed === true, JSON.stringify(found));
+  check('popout: find says when nothing matches', found.none === 'No matches', found.none);
+  check('popout: Escape closes find and puts the messages back as they were', found.closed === true && found.restored === true, JSON.stringify(found));
+
+  // Search past conversations: the throwaway profile has no archives, so the
+  // answer is empty, from both windows (the picker is part of the popout too),
+  // and the picker says so rather than showing a stale list.
+  const searchAsk = 'window.cockpit.assistantSearchConversations("smoke words", activePid, activeEngine)';
+  const mainSearch = await main.evaluate(searchAsk);
+  const popSearch = await pop.evaluate(searchAsk);
+  check('main and popout: past-conversation search answers', !!mainSearch && Array.isArray(mainSearch.results) && !!popSearch && Array.isArray(popSearch.results), JSON.stringify({ mainSearch, popSearch }));
+  await main.evaluate("document.getElementById('asst-history').click()");
+  await sleep(400);
+  await main.evaluate("(() => { const s = document.getElementById('hist-search'); s.value = 'smoke words'; s.dispatchEvent(new Event('input')); })()");
+  await sleep(900);
+  const picker = await main.evaluate(`(() => ({
+    focused: document.activeElement === document.getElementById('hist-search'),
+    head: document.getElementById('hist-head').textContent,
+    status: document.getElementById('hist-status').textContent,
+  }))()`);
+  await main.evaluate("closeHistory()");
+  check('main: the history picker searches from its box', picker.head === 'No matches' && /mentions "smoke words"/.test(picker.status), JSON.stringify(picker));
+
   // The suggested next message (renderSuggestion in assistant-panel.js), set
   // on the conversation on screen as a finished turn would set it. Nothing is
   // sent: Tab only fills the box, and the box is put back afterwards.

@@ -149,7 +149,7 @@ A cloud-neutral workspace, reached from the banner, for a versioned library of b
 
 - Categorized, searchable library (Infra, Identity, Security, Governance, Endpoint, Monitoring, AI, Collaboration, Documentation). Selecting a playbook fills an editable directive you review before sending; the full guide is attached to the run.
 - Every deployment playbook ships a validated Terraform composition beside its guide: Azure Verified Modules where they exist, pinned to exact versions, with native resources where no module does. Each one takes a cloud setting that switches provider endpoints and default regions between Commercial and GCC High, so the same code serves both.
-- Suites run an ordered program of playbooks end to end (CMMC, IL5, NIST 800-53), completing and verifying each member before the next.
+- Suites run an ordered program of playbooks end to end, completing and verifying each member before the next.
 - Always-on doctrine: every deployment follows Azure Landing Zone architecture and applies the Well-Architected Framework five pillars per workload, and integrates with existing infrastructure-as-code and live resources instead of greenfielding over an existing estate.
 - A real, user-visible repo at `Documents\Microsoft Dev Console\Playbooks`, seeded with built-in defaults that never overwrite your edits. Files a shipped playbook gains later are delivered into folders you already have.
 - A purpose-built author agent, grounded in Microsoft Learn, that creates, updates, and refreshes playbooks. It authors files only and has no tenant tools.

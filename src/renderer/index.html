@@ -239,6 +239,7 @@
       <div class="asst-scope" id="asst-scope"></div>
       <button id="asst-phone" class="asst-phone" type="button" aria-pressed="false" hidden><span class="asst-phone-dot" aria-hidden="true"></span>Phone</button>
       <button id="asst-settings-toggle" class="iconbtn" title="Assistant settings" aria-label="Assistant settings">&#9881;</button>
+      <button id="asst-find-open" class="iconbtn" title="Find in this conversation (Ctrl+F)" aria-label="Find in this conversation">&#128269;</button>
       <button id="asst-history" class="iconbtn" title="Past conversations" aria-label="Past conversations">&#128337;</button>
       <button id="asst-new" class="iconbtn" title="New conversation (archives this one)" aria-label="New conversation">&#43;</button>
       <button id="asst-close" class="iconbtn" title="Close assistant" aria-label="Close">&#10005;</button>
@@ -321,6 +322,13 @@
           <button id="asst-plan-refresh" type="button" class="btn-ghost" title="Ask Claude for this account's usage again. It takes a few seconds.">Refresh</button>
         </div>
       </details>
+    </div>
+    <div id="asst-find" class="asst-find" role="search" hidden>
+      <input id="asst-find-input" type="text" placeholder="Find in this conversation" spellcheck="false" autocomplete="off" aria-label="Find in this conversation" />
+      <span id="asst-find-count" class="asst-find-count" aria-live="polite"></span>
+      <button id="asst-find-prev" class="iconbtn" type="button" title="Earlier match (Enter)" aria-label="Earlier match">&#8593;</button>
+      <button id="asst-find-next" class="iconbtn" type="button" title="Later match (Shift+Enter)" aria-label="Later match">&#8595;</button>
+      <button id="asst-find-close" class="iconbtn" type="button" title="Close (Esc)" aria-label="Close find">&#10005;</button>
     </div>
     <div id="asst-log">
       <div id="asst-onboarding" class="asst-onboarding" hidden>
@@ -408,7 +416,9 @@
   <div id="pb-backdrop" class="pop-backdrop" hidden></div>
   <div id="hist-backdrop" class="pop-backdrop" hidden></div>
   <div id="hist-pop" class="popover" hidden role="dialog" tabindex="-1" aria-label="Past conversations">
-    <p class="pop-head">Past conversations</p>
+    <input id="hist-search" type="text" placeholder="Search past conversations..." spellcheck="false" autocomplete="off" aria-label="Search past conversations" />
+    <p class="pop-head" id="hist-head">Past conversations</p>
+    <p id="hist-status" class="hist-status" role="status" hidden></p>
     <div id="hist-list"></div>
   </div>
   <div id="pb-pop" class="popover" hidden role="dialog" aria-label="Playbooks">
@@ -715,6 +725,7 @@
   <script src="task-board.js"></script>
   <script src="terminal-panel.js"></script>
   <script src="long-conversation.js"></script>
+  <script src="find-text.js"></script>
   <script src="assistant-panel.js"></script>
   <script src="voice-controls.js"></script>
   <script src="phone-control.js"></script>

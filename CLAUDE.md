@@ -17,7 +17,7 @@ upstream's tests, release scripts and build tooling were not recoverable.
 - `npm test` - unit tests (`tests/unit/`, Node's built-in runner, no Electron). Add a
   test when changing a pure module's rules (tool-classes, tasks, ipc-guards, playbooks).
 - `npm run smoke` - launches the app against a throwaway `FLIGHTDECK_DEV_ROOT` and drives
-  it over CDP (IPC guards, popout, New profile sign-in fields, file panel, Playbook Center lists, long-conversation card,
+  it over CDP (IPC guards, popout, New profile sign-in fields, file panel, Playbook Center lists, long-conversation card, message search,
   profile menu run status, console errors). Run it after changing
   `main.js`, either preload (`preload.js`, `no-passkeys-preload.js`) or the renderer.
   Never point it at real data.

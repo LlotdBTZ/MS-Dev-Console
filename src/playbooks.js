@@ -333,8 +333,8 @@ function readCollectionMeta(dir) {
     tags: String(meta.tags || ''),
     members: String(meta.members || '').split(',').map((s) => s.trim()).filter(Boolean),
     // `owns-members: true` says the members are steps of this program rather
-    // than playbooks anyone would pick on their own (the GCCH greenfield build's
-    // 28 gcch-* steps). The Library then lists them inside the suite instead of
+    // than playbooks anyone would pick on their own (a build suite's numbered
+    // steps). The Library then lists them inside the suite instead of
     // under their categories; see suiteSteps below. Absent means false, so every
     // suite written before the field existed keeps its members in the Library.
     ownsMembers: meta['owns-members'] === true || String(meta['owns-members'] || '').toLowerCase() === 'true',
@@ -454,7 +454,7 @@ const MIN_PREFIX = 4;
 const DEFAULT_LIMIT = 8;
 // A playbook the profile's cloud cannot run stays in the list, ranked below the
 // runnable ones and labelled. Hiding it would read as "no such playbook", and
-// the operator needs to know gws-to-m365-cutover exists and is commercial-only.
+// the operator needs to know a commercial-only playbook exists.
 const CLOUD_DEMOTION = 0.4;
 const CLOUD_LABELS = { commercial: 'Commercial', gcchigh: 'GCC High' };
 
@@ -485,7 +485,7 @@ function fieldTokens(text) {
 // are breakglass / break / glass. Keeping the parts as alternates of one term
 // rather than as separate terms means a hyphen cannot inflate the divisor and
 // starve the score. The alternates are worth less than the whole concept, or
-// "ca-policy-baseline" would score a perfect 1 against every other playbook with
+// "ca-policy-example" would score a perfect 1 against every other playbook with
 // "policy" in its id.
 function queryTerms(query) {
   const s = String(query || '').toLowerCase();
@@ -554,9 +554,9 @@ function itemFields(item) {
 
 // How rare each query term is across the catalog, 0..1. Without this, a common
 // word carries the same weight as a precise one, and a strong field match on the
-// common word wins: "quarantine policy" ranked azure-policy-cmmc-il5 first,
+// common word wins: "quarantine policy" ranked an Azure Policy playbook first,
 // because "policy" hit its ID at full weight while "quarantine" only reached
-// email-security-baseline's tags. "policy", "access" and "management" appear all
+// an email security playbook's tags. "policy", "access" and "management" appear all
 // over a Microsoft admin catalog and carry almost no signal; "quarantine" and
 // "dkim" carry nearly all of it.
 function termIdf(items, terms) {

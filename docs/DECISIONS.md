@@ -4,6 +4,31 @@ Significant design and architecture decisions, newest first. Each entry says
 what was decided, what else was considered, and why. The code comments at the
 places named carry the detail.
 
+## 2026-12-09 - Message search: one match rule, read on demand, open to the popout
+
+**Decision.** The assistant's find bar (the conversation on screen) and the
+search of past conversations (the history picker) share one match rule,
+`src/renderer/find-text.js`: case-insensitive without changing string length,
+any whitespace run matching any other, offsets into the original text. The find
+bar reads a bubble across its formatting; the archive search strips markdown
+that never shows (`visibleMarkdown`). Archives are read on demand, newest first,
+with no text index, stopping at 30 results or 4 s, and a newer search from the
+same window supersedes an older one. The `assistant-search-conversations` IPC
+answers the popout too.
+
+**Alternatives considered.** Electron's `findInPage` for the find bar; a
+persistent full-text index of the archives; main-window-only search.
+
+**Rationale.** `findInPage` searches the whole window (buttons, ticket and
+playbook panels), not the chat. Two separate match rules made the search list
+conversations the find bar then said had no matches (found in code review);
+`toLowerCase` can lengthen a character and shift every offset after
+it. An index is more stored copies of customer text to keep consistent, and
+today's archives search in under 0.2 s. The picker's list and Load already
+answer the popout and return the same transcripts, so refusing only the search
+would protect nothing. The search stays inside `_archiveDir` for the profile,
+engine and account on screen, so it never reaches another tenant's history.
+
 ## 2026-12-04 - Ground answers in Microsoft Learn by rule, not by loading plugins
 
 **Decision.** Agents do not load the operator's Claude Code plugins. Instead,
@@ -343,7 +368,7 @@ overview of the day.
 
 ## 2026-11-25 - Working across tenants: show background runs, keep one tenant per profile
 
-**Decision.** The operator wanted to leave a Sentinel sweep running in one
+**Decision.** The operator wanted to leave a long playbook run going in one
 tenant and work in another without the assistant carrying a conversation
 across. The app already allowed that: each profile is bound to one tenant with
 its own session partition, conversation and workspace; runs are tracked per
@@ -371,107 +396,24 @@ assistant button already used; main and the turn loop are unchanged.
 missing. Fixing that in the renderer, from state the window already holds,
 adds no path between tenants.
 
-## 2026-11-25 - Sentinel triage v6 trades per-incident reads for batch reads, keeping every gate
-
-**Decision.** The Sentinel playbook v6 (3.7.25), written by the operator from
-real runs and copied into the repo from the installed app's Playbooks folder,
-changes how a sweep reads, not what it may write:
-- The check counts the open queue from the `SecurityIncident` table in KQL
-  instead of paging the incidents API, whose full descriptions made a long
-  backlog too large to read. The API is still the source when the oldest open
-  incident is near the retention limit or the count must be exact, and the
-  run says which source a count came from.
-- Triage starts with two batch queries over the whole scope (alerts and
-  entities, and how each rule's incidents were closed before) and sends
-  independent reads in the same turn.
-- Before a batch of closes, one list call supplies every incident's etag in
-  place of a GET per incident. The etag makes a write against a changed
-  incident fail; a refused write is read again and shown, never retried blind.
-- When an incident only gained more alerts from the same rule on the same
-  entities, it goes back for re-approval as a one-line delta with the revised
-  comment, not the full proposal. Still-active incidents are closed last.
-- After a sweep, tenant-state.md records known-good patterns verified against
-  raw data (which workspace holds which tables, VPN and egress addresses,
-  admin accounts, management agents), each marked observed or client-confirmed.
-
-**Alternatives considered.**
-- Keep a GET per incident before each close: slower on a dozen closes and adds
-  nothing the etag check does not already enforce.
-- Count only from the API: correct to the minute but unreadable for a large
-  backlog, which is when the count matters most.
-- Rediscover the tenant's patterns each run: the main cost of v5 sweeps.
-
-**Rationale.** The time in a v5 sweep went on serial one-off queries and on
-rediscovering what earlier runs had already established. v6 removes that
-without relaxing a gate: evidence is still read in the run, empty results are
-still proved, every write still needs approval and a current etag, and a
-ledger pattern says what to verify, never what to conclude. The ledger lives
-in the profile's workspace, outside the repo, so client details stay local.
-
-## 2026-11-20 - In Auto-run, a quoted chat approval gates Sentinel triage writes
-
-**Decision.** The Sentinel playbook (v5, 3.7.24) says that in a profile running in
-Auto-run, where azure_write shows no card, each write (close, status or owner
-change, comment, automation rule) needs the operator's chat approval of that
-exact change for that exact incident, quoted on the sweep ticket before the
-write. A general "go ahead" or approval of Part B does not count. The same
-release lets tenant-state.md keep a dated, approximate noise rate for a
-known-noisy rule, because that rate is the evidence for tuning it; queue counts
-and incident numbers stay out. Both came from a real v4 run in Auto-run, which
-closed correctly but left no record of the approval and wrote such a rate.
-
-**Alternatives considered.**
-- Force a card for Sentinel writes even in Auto-run: an app change to the gate
-  in `_canUseTool` for one playbook's writes, and it overrides a mode the
-  operator chose per profile. Switching that profile to Approve remains the
-  operator's call (the backlog).
-- Keep counts out of the ledger entirely: the next sweep would have no
-  baseline for whether a noisy rule got better or worse.
-
-**Rationale.** The playbook cannot add a card, but it can make the approval
-explicit and auditable. The ticket quote turns "the operator approved" into
-evidence a reviewer can check.
-
-## 2026-11-20 - One Sentinel playbook: a read-only check, then triage on request
-
-**Decision.** The operator's own "Sentinel alert check (signed-in tenant)"
-playbook was merged into the built-in `sentinel-incident-triage` (v3, 3.7.22,
-retitled "Sentinel alert check and incident triage"). Part A is the check: tenant,
-workspaces, open incidents, recent alerts, alerts not in any incident, and
-whether data is still arriving. It makes no writes and stops with no ticket when
-nothing needs work. Part B, the existing triage, runs only when the operator says
-to go on, and opens the sweep ticket only then. The id is unchanged, so installed
-copies update in place; the operator deleted their copy of the check.
-
-**Alternatives considered.**
-- Keep two playbooks pointing at each other: a cleaner read-only routine, but the
-  same discovery and incident-list steps written twice, and the check nearly
-  always led into the sweep.
-- Make the check a suite member before the sweep: suites run members in order
-  without a decision point between them.
-
-**Rationale.** The sweep already allowed a Reader-only pass that only proposes,
-so a check-first playbook with an explicit stop matches it. The stop and the
-per-write approval cards keep the read-only use safe.
-
 ## 2026-11-19 - Suite steps are listed inside their suite
 
 **Decision.** A suite can declare `owns-members: true`. A playbook is a suite
 step when every suite listing it owns its members (`suiteSteps` in
 `src/playbooks.js`); the Playbook Center leaves steps out of the categories, with
 a note saying where they went. A search still finds them, and a per-viewer "Show
-suite steps" switch lists them again. Only the GCC High greenfield suite owned its
-members (its 28 `gcch-*` playbooks, not in this public copy); the suite went to version 5 to ship the field.
+suite steps" switch lists them again. One build suite owned its members
+(not in this public copy; `example-build` shows the field); it took a version bump to ship the field.
 Released in 3.7.20. Since 3.7.21 the assistant's Playbooks popover follows the
 same rule and switch (`renderPlaybookList` in `src/renderer/assistant-panel.js`),
 where picking a lone step would otherwise run one step of a build out of order.
 
 **Alternatives considered.**
-- Hide playbooks by the `gcch-` id prefix: no file changes, but a naming
+- Hide playbooks by an id prefix: no file changes, but a naming
   convention would silently decide what the Library shows.
 - Hide any playbook that is a member of a suite: almost every playbook is in one
-  (break-glass admins is in five), so the Library would have emptied.
-- A field on each of the 28 playbooks: 28 version bumps and update cards for one
+  (one shared step was in five), so the Library would have emptied.
+- A field on each step playbook: a version bump and update card per step for one
   fact that belongs to the suite.
 
 **Rationale.** Whether a playbook is a standalone pick or a step of one program is
@@ -681,7 +623,6 @@ workers, listed in `OUTSIDE_TOOLS`.
 
 **Rationale.** The query API cannot change anything, so it can be gated as a read,
 and a tool of its own is the one place the query can be checked before it is sent.
-The Sentinel incident triage playbook (v2) moved its KQL steps onto it.
 
 ## 2026-11-17 - log_query refuses KQL that reaches out of Log Analytics
 

@@ -6024,6 +6024,29 @@ function wireIpc() {
     const { profile, engine } = assistantTarget(arg);
     return assistant.listConversations(profile.id, engine);
   });
+  // The history picker's search box (src/conversation-search.js). Open to the
+  // popped-out assistant, as the picker's list and load are: it is part of the
+  // panel's own header, and it only reads the archives that list already
+  // offers that window. A newer search from the same window supersedes an
+  // older one still reading, so typing does not queue a full read of the
+  // archive folder per keystroke.
+  // The numbers only ever rise (one counter for every window), so a finished
+  // search can never hand its number to a later one and wake a stale search
+  // that was meant to stop. An entry goes when its window does: each popout is
+  // a new window, and they would otherwise pile up for the life of the app.
+  const searchSeq = new Map(); // webContents id -> number of its latest search
+  let searchCounter = 0;
+  ipcMain.handle('assistant-search-conversations', (e, arg) => {
+    const { profile, engine } = assistantTarget(arg);
+    const sender = e && e.sender;
+    const id = sender ? sender.id : 0;
+    const seq = ++searchCounter;
+    if (sender && !searchSeq.has(id)) sender.once('destroyed', () => searchSeq.delete(id));
+    searchSeq.set(id, seq);
+    return assistant.searchConversations(profile.id, String((arg && arg.query) || ''), engine, {
+      superseded: () => searchSeq.get(id) !== seq,
+    });
+  });
   ipcMain.handle('assistant-load-conversation', (_e, arg) => {
     // Accepts a bare name (older renderer) or { name, profileId, engine }.
     const { name, profileId } = typeof arg === 'string' ? { name: arg } : arg || {};
