@@ -34,6 +34,11 @@ const path = require('path');
 // list lives in azure-cli.js so the agents' child processes strip the same
 // names (Assistant._profileProcessEnv).
 const { AZURE_IDENTITY_VARS } = require('./azure-cli');
+const { isolatedVars } = require('./cloud-cli-env');
+// The variables that keep aws, gcloud, gsutil and Google's libraries on a
+// profile's own folders (src/cloud-cli-env.js isolatedVars). A terminal whose
+// base lacks one is refused.
+const CLOUD_CLI_VARS = Object.freeze(['AWS_CONFIG_FILE', 'AWS_SHARED_CREDENTIALS_FILE', 'CLOUDSDK_CONFIG', 'GOOGLE_APPLICATION_CREDENTIALS', 'BOTO_CONFIG']);
 
 // Refusals are fixed text, so nothing a caller sent can end up inside one.
 const REFUSED = Object.freeze({
@@ -48,6 +53,8 @@ const REFUSED = Object.freeze({
   azureCli: 'This profile\'s Azure CLI folder could not be prepared, so no terminal was started: az there would have used your own sign-in.',
   terminalAzure: 'This profile\'s terminal Azure CLI folder could not be made, so no terminal was started.',
   sharedAzure: 'This terminal would have used the Azure CLI folder the assistants share, so it was not started.',
+  cloudCli: 'This profile\'s AWS and Google Cloud CLI folders could not be prepared, so no terminal was started: aws and gcloud there would have used your own sign-in.',
+  terminalCloud: 'This profile\'s terminal AWS and Google Cloud folders could not be made, so no terminal was started.',
   link: 'Only an http or https link opens in your browser.',
   spawn: 'The shell could not be started',
   perProfile: 'This profile already has the most terminals it can have open. Close one first.',
@@ -136,7 +143,7 @@ const LABELS = Object.freeze({
 // Said in the terminal itself when it starts, because for WSL the scope above
 // does not hold: Windows environment variables do not cross into WSL unless
 // WSLENV names them, so this profile's Azure CLI folder means nothing there.
-const WSL_NOTE = 'This is WSL bash. WSL keeps its own environment, so this profile\'s Azure CLI sign-in does not apply inside it: az and terraform there use whatever WSL itself is signed in to.';
+const WSL_NOTE = 'This is WSL bash. WSL keeps its own environment, so this profile\'s Azure, AWS and Google Cloud CLI folders do not apply inside it: az, terraform, aws and gcloud there use whatever WSL itself is signed in to.';
 
 // Docker Desktop's own WSL distributions hold no user shell.
 const WSL_INTERNAL = /^docker-desktop(-data)?$/i;
@@ -600,15 +607,20 @@ function removeTerminalAzureDir(userDataDir, profileId, fsMod = fs) {
 //   ownAzureDir(p) for a profile with no tenant (one with a kind): its
 //                  terminals' own Azure CLI folder (ensureTerminalAzureDir),
 //                  which replaces the agents' shared one
+//   ownCloudDirs(p) the same for AWS and Google Cloud: its terminals' own
+//                  folders (cloud-cli-env.js profileDirs with terminal: true),
+//                  made, so a sign-in in such a terminal never reaches the
+//                  workspace's agent, which keeps Bash on Auto-run
 //
 // A tenant profile keeps its own folder from the base. A profile left with no
 // AZURE_CONFIG_DIR is refused: its folder could not be prepared, and az there
-// would fall back to the operator's own login. So is one that would use the
+// would fall back to the operator's own login. So is one with no AWS and
+// gcloud folders, for the same reason. So is one that would use the
 // agents' azure-none, whatever happened.
 // NoDefaultCurrentDirectoryInExePath stops cmd and PowerShell running a
 // program of a typed name from the current folder before PATH, so a file
 // someone left in the workspace cannot stand in for git or az.
-function terminalEnv(base, { profile = null, ownAzureDir = null } = {}) {
+function terminalEnv(base, { profile = null, ownAzureDir = null, ownCloudDirs = null } = {}) {
   if (!base || typeof base !== 'object') return { error: REFUSED.env };
   const workspace = !!(profile && profile.kind);
   const env = {};
@@ -623,9 +635,19 @@ function terminalEnv(base, { profile = null, ownAzureDir = null } = {}) {
     try { own = typeof ownAzureDir === 'function' ? ownAzureDir(profile) : null; } catch { own = null; }
     if (typeof own !== 'string' || !own) return { error: REFUSED.terminalAzure };
     env.AZURE_CONFIG_DIR = own;
+    let cloud = null;
+    try { cloud = typeof ownCloudDirs === 'function' ? ownCloudDirs(profile) : null; } catch { cloud = null; }
+    if (!cloud || typeof cloud.aws !== 'string' || typeof cloud.gcloud !== 'string') return { error: REFUSED.terminalCloud };
+    Object.assign(env, isolatedVars(cloud));
   }
   const dir = envGet(env, 'AZURE_CONFIG_DIR');
   if (!dir) return { error: REFUSED.azureCli };
+  // The same rule for AWS and Google Cloud: the base points both CLIs at the
+  // profile's own folders (src/cloud-cli-env.js), and a base without them
+  // would leave aws and gcloud on the operator's ~/.aws and %APPDATA%\gcloud.
+  // GOOGLE_APPLICATION_CREDENTIALS and BOTO_CONFIG too: unset, Google's
+  // libraries and gsutil fall back to the operator's own files.
+  if (CLOUD_CLI_VARS.some((name) => !envGet(env, name))) return { error: REFUSED.cloudCli };
   const resolved = path.win32.resolve(dir);
   if (path.win32.basename(resolved).toLowerCase() === AGENT_AZURE_NONE
     || path.win32.basename(path.win32.dirname(resolved)).toLowerCase() === AGENT_AZURE_NONE) return { error: REFUSED.sharedAzure };

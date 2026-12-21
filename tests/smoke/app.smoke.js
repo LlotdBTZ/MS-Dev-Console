@@ -14,9 +14,13 @@
 //   - every IPC channel that only the main window may use (see the comment at
 //     the top of wireIpc in src/main.js) refuses the popout and still answers
 //     the main window;
-//   - the file panel opens from its toolbar button and lists the workspace;
+//   - the file panel opens from its toolbar button and lists the workspace, and
+//     a file is named for the assistant from its right-click menu and forgotten;
 //   - the Playbook Center library starts with its sections closed, opens one
 //     on click and remembers it, and opens every matching section on search.
+//   - the AWS and Google Cloud clouds show their console pages, a profile
+//     dialog and menu with no Microsoft sign-in, and no Microsoft service
+//     health (measured on screen, not read off the hidden flag).
 //
 // Uses only Node built-ins (fetch, WebSocket; Node 22+). Prints flags and
 // counts, never file contents.
@@ -109,6 +113,9 @@ async function run(main, restore) {
   check('popout: fsRoots refused', Array.isArray(roots) && roots.length === 0);
   check('popout: fsRead refused', isMainOnly(await pop.evaluate('window.cockpit.fsRead("C:/Windows/win.ini")')));
   check('popout: fsOpen refused', isMainOnly(await pop.evaluate('window.cockpit.fsOpen("C:/Windows/win.ini")')));
+  check('popout: projectFilesAdd refused', isMainOnly(await pop.evaluate('window.cockpit.projectFilesAdd({ path: "C:/Windows/win.ini", name: "x" })')));
+  check('popout: projectFilesRemove refused', isMainOnly(await pop.evaluate('window.cockpit.projectFilesRemove("C:/Windows/win.ini")')));
+  check('popout: projectFiles lists nothing', ((await pop.evaluate('window.cockpit.projectFiles()')) || []).length === 0);
   check('popout: ticketUpdate refused', isMainOnly(await pop.evaluate('window.cockpit.ticketUpdate("smoke-no-such-ticket", { priority: "low" })')));
   check('popout: playbookKeepMine refused', isMainOnly(await pop.evaluate('window.cockpit.playbookKeepMine("smoke/no-such-file.md")')));
   check('popout: mailboxDrafting refused', isMainOnly(await pop.evaluate('window.cockpit.mailboxDrafting("smoke-no-such-mailbox", true)')));
@@ -283,7 +290,10 @@ async function run(main, restore) {
   check('main: a signed-out profile is told to sign in, not shown a window', !!(sh && /Sign in to this profile/.test(sh.text)), sh && sh.text.slice(0, 140));
   await main.evaluate(`window.cockpit.selectCloud('commercial')`);
   await sleep(1200);
-  check('main: the commercial home screen has no service health', await main.evaluate(`document.getElementById('svc-health').hidden`));
+  // Measured, not read off the hidden flag: #svc-health's display: flex once
+  // beat the attribute, so the flag said hidden while GCC High's section
+  // stayed on the commercial home screen.
+  check('main: the commercial home screen has no service health', await main.evaluate(`(() => { const b = document.getElementById('svc-health'); return b.hidden && b.getBoundingClientRect().height === 0; })()`));
   await main.evaluate(`window.cockpit.selectCloud(${JSON.stringify(cloudNow)})`);
   await sleep(1200);
   let mainRoots = [];
@@ -326,6 +336,50 @@ async function run(main, restore) {
   const panel = await main.evaluate(`(() => { const el = document.getElementById('files'); const r = el.getBoundingClientRect(); return { shown: r.width > 0 && !el.hidden, rows: el.querySelectorAll('.tree-row').length }; })()`);
   check('main: file panel opens and lists the workspace', panel.shown && panel.rows > 0, JSON.stringify(panel));
   check('main: state reports the panel open', await state(main, '!!s.filesOpen'));
+  // Naming a file for the assistant (src/project-files.js): outside the
+  // project is refused; a file in the workspace is named through the row's
+  // right-click menu and the form, listed, then forgotten again.
+  const outsideName = await main.evaluate('window.cockpit.projectFilesAdd({ path: "C:/Windows/win.ini", name: "x" })');
+  check('main: projectFilesAdd refuses a file outside the project', !!(outsideName && outsideName.error === 'Outside the project.'), JSON.stringify(outsideName));
+  const wsRoot = mainRoots[0] && mainRoots[0].path;
+  const smokeFile = wsRoot ? path.join(wsRoot, 'smoke-named-file.txt') : null;
+  if (smokeFile) {
+    fs.writeFileSync(smokeFile, 'smoke');
+    restore.push(async () => { try { fs.rmSync(smokeFile); } catch {} });
+    restore.push(async () => { await main.evaluate(`window.cockpit.projectFilesRemove(${JSON.stringify(smokeFile)})`); });
+    // Reopen the panel so the tree lists the new file.
+    await main.evaluate("document.getElementById('files-toggle').click()");
+    await sleep(500);
+    await main.evaluate("document.getElementById('files-toggle').click()");
+    await sleep(1500);
+    const menu = await main.evaluate(`(() => {
+      const row = [...document.querySelectorAll('#file-tree .tree-row')].find((r) => r.title.endsWith('smoke-named-file.txt'));
+      if (!row) return { row: false };
+      const r = row.getBoundingClientRect();
+      row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.left + 10, clientY: r.top + 5 }));
+      const m = document.getElementById('file-menu');
+      return { row: true, items: m ? [...m.querySelectorAll('button')].map((b) => b.textContent) : [] };
+    })()`);
+    check('main: a file row\'s right-click offers Explorer and naming', menu.row && menu.items.join('|') === 'Show in Explorer|Name for the assistant...', JSON.stringify(menu));
+    await main.evaluate("[...document.querySelectorAll('#file-menu button')].find((b) => b.textContent.startsWith('Name')).click()");
+    await sleep(600);
+    await main.evaluate(`(() => {
+      const f = document.getElementById('name-file-form');
+      const [n, note] = f.querySelectorAll('input');
+      n.value = 'smoke tracker'; note.value = 'smoke test file';
+      f.querySelector('.nf-save').click();
+    })()`);
+    await sleep(1000);
+    const named = await main.evaluate(`(() => ({ form: !document.getElementById('name-file-form').hidden, rows: [...document.querySelectorAll('#named-files .nf-name')].map((x) => x.textContent) }))()`);
+    check('main: the named file is listed above the tree', !named.form && named.rows.includes('smoke tracker'), JSON.stringify(named));
+    console.log('screenshot:', await main.shot('03-files-named'));
+    const forget = await main.evaluate("(() => { const x = [...document.querySelectorAll('#named-files .nf-x')].find((b) => /smoke tracker/.test(b.getAttribute('aria-label'))); if (x) x.click(); return !!x; })()");
+    await sleep(1000);
+    const after = await main.evaluate('window.cockpit.projectFiles()');
+    check('main: forgetting the name removes it', forget && !after.some((f) => f.name === 'smoke tracker'), JSON.stringify(after));
+  } else {
+    check('main: a workspace root to name a file in', false, JSON.stringify(mainRoots));
+  }
   console.log('screenshot:', await main.shot('03-files'));
   await main.evaluate("document.getElementById('files-toggle').click()");
   await sleep(600);
@@ -623,6 +677,48 @@ async function run(main, restore) {
   check('main: a background run shows as working, without lighting the chip', runStatus.working === 'working' && runStatus.workingChip === false);
   check('main: a waiting card shows in the switcher and lights the chip', runStatus.approval === 'approval' && !!runStatus.approvalRow && runStatus.approvalRow.attn && /waiting for your approval/.test(runStatus.approvalRow.text) && runStatus.approvalChip === true);
   check('main: a run that ended unseen says finished or stopped, and clears once seen', runStatus.done === 'done' && /finished/.test((runStatus.doneRow || {}).text || '') && runStatus.error === 'error' && runStatus.cleared === null && runStatus.chipAfter === false);
+
+  // AWS and Google Cloud (phase 1). Selecting the cloud makes its Default
+  // profile, which has no tabs yet, so the welcome tiles show and no console
+  // page is loaded. Last, because it leaves another cloud on screen.
+  for (const cloud of ['aws', 'gcp']) {
+    await main.evaluate(`window.cockpit.selectCloud(${JSON.stringify(cloud)})`);
+    let s = null;
+    for (const until = Date.now() + 10000; Date.now() < until; await sleep(250)) {
+      s = await main.evaluate('window.cockpit.getState()');
+      if (s && s.activeCloud === cloud && !s.dashboardMode && Array.isArray(s.catalog) && s.catalog.some((p) => p.id === cloud + '-console')) break;
+    }
+    const ui = await main.evaluate(`(() => {
+      const seg = [...document.querySelectorAll('#cloud-rail .cloud-seg')].map((b) => b.textContent);
+      openModal({ mode: 'new' });
+      const gone = (id) => { const el = document.getElementById(id); return el.hidden && el.getBoundingClientRect().height === 0; };
+      const out = { seg, label: document.getElementById('f-tenant-label').textContent, signinHidden: gone('f-signin-group'), eyebrow: document.getElementById('modal-eyebrow').textContent, awsFields: !gone('f-aws-group'), gcpFields: !gone('f-gcp-group') };
+      closeModal();
+      renderProfileSignIn();
+      out.signin = document.getElementById('pp-signin').textContent;
+      out.switchOff = document.getElementById('pp-switch').disabled && document.getElementById('pp-signout').disabled;
+      out.switchText = document.getElementById('pp-switch').textContent;
+      out.head = document.getElementById('pp-signin-head').textContent;
+      // Visited after GCC High, whose service health must not follow it here.
+      out.noHealth = gone('svc-health');
+      return out;
+    })()`);
+    const catalog = (s && s.catalog) || [];
+    console.log('screenshot:', await main.shot('07-' + cloud));
+    check(`main: the ${cloud} cloud shows its console pages and no Microsoft portal`, s && s.activeCloud === cloud && catalog.some((p) => p.id === cloud + '-console') && !catalog.some((p) => p.id === 'azure-portal' || p.id === 'entra'), JSON.stringify({ active: s && s.activeCloud, n: catalog.length }));
+    check(`main: the ${cloud} profile dialog asks for its own id and hides the Microsoft sign-in`, ui.seg.length === 4 && /Account name|Organization name/.test(ui.label) && ui.signinHidden === true, JSON.stringify(ui));
+    // An AWS profile offers AWS sign-in instead (src/aws-sso.js); a fresh
+    // Default profile has no Identity Center settings, so it says to add them
+    // and its buttons are off.
+    if (cloud === 'aws') {
+      check('main: the aws profile menu offers AWS sign-in, not set up yet', /AWS sign-in/.test(ui.head) && /Not set up/.test(ui.signin) && /Sign in to AWS/.test(ui.switchText) && ui.switchOff === true && ui.awsFields === true, JSON.stringify(ui));
+    } else {
+      // Google Cloud signs in through gcloud (src/gcloud-signin.js); a fresh
+      // Default profile has no project, so it says to add one, buttons off.
+      check('main: the gcp profile menu offers Google Cloud sign-in, not set up yet', /Google Cloud sign-in/.test(ui.head) && /Not set up/.test(ui.signin) && /Sign in to Google Cloud/.test(ui.switchText) && ui.switchOff === true && ui.awsFields === false && ui.gcpFields === true, JSON.stringify(ui));
+    }
+    check(`main: the ${cloud} home screen has no Microsoft service health`, ui.noHealth === true && !/cloud cloud/i.test(ui.eyebrow), JSON.stringify({ noHealth: ui.noHealth, eyebrow: ui.eyebrow }));
+  }
   return pop;
 }
 

@@ -1,0 +1,147 @@
+# Builds a release on GitHub's machines instead of the operator's, from the
+# exact commit on main, and publishes it only when asked
+# (docs/DECISIONS.md, 2026-12-17 Releases built in CI).
+#
+# Started by hand: Actions > Release > Run workflow (on main), or
+#   gh workflow run release.yml --ref main                  check and build only
+#   gh workflow run release.yml --ref main -f publish=true  and publish
+# A check-and-build run publishes nothing, and may be run on a version already
+# released, to check main at any time. `npm run release` on the operator's PC
+# stays as the fallback and runs the same gates (scripts/release.js).
+#
+# Two jobs, so the write token exists only where it is needed:
+#   build    Windows, read-only token. Installs, fetches the speech-to-text
+#            files and checks them against the app's own pins, runs the smoke
+#            test (the app started on this machine), then scripts/release.js
+#            --ci: syntax, lint, unit tests, advisories, registry signatures,
+#            the build itself, and checks of what it wrote.
+#            When publishing, release.js first requires a smoke:signed-in pass
+#            on this commit (a commit status the operator's run left), before
+#            minutes of building.
+#   publish  Linux (half the minutes of Windows), write token, runs only when
+#            publish was ticked on main. Creates the release at the commit the
+#            build job built, with the files that job built.
+#
+# Actions are pinned to full commit SHAs, as in pr-check.yml. Checkout keeps no
+# credentials, and the token reaches only the steps that call gh; release.js
+# takes it out of the environment before anything it builds can see it.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 'Publish the release (unticked: check and build only)'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  # release.js reads the smoke:signed-in commit status before publishing
+  # (scripts/signed-in-gate.js).
+  statuses: read
+
+# One release at a time, and a started one is never cancelled halfway.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    # Releases come from main only; release.js refuses any other branch too.
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # The prebuilt whisper.cpp files and model (about 69 MB) are not in git:
+      # a zip on the vendor-whisper-* prerelease, checked against the pins in
+      # src/voice-engine.js before it is used (scripts/vendor.js).
+      - name: Speech-to-text files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/vendor.js fetch
+
+      # Since Electron 42 npm install no longer downloads Electron itself; the
+      # smoke test starts it. (electron-builder fetches its own copy to build.)
+      - name: Electron
+        run: npx install-electron --no
+
+      # The smoke test makes its folder under os.tmpdir(), which on Windows is
+      # %TEMP%; pointed at runner.temp so the step below can find it.
+      - name: Smoke test
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm run smoke
+
+      # On failure the smoke test keeps its folder (screenshots, the app's log).
+      - name: Keep the smoke test's folder
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-failure
+          path: ${{ runner.temp }}/flightdeck-smoke-*
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Check and build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: npm run release -- --ci ${{ !inputs.publish && '--dry-run' || '' }}
+
+      # Kept one day: only the publish job, minutes later, reads it.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            dist/*.exe
+            dist/*.exe.blockmap
+            dist/latest.yml
+            dist/release-notes.md
+            dist/release.json
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: release
+
+      # The tag, commit and file names come from release.json, which the build
+      # job wrote; they reach gh as arguments, never through a shell string.
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          tag=$(jq -r .tag release.json)
+          version=$(jq -r .version release.json)
+          commit=$(jq -r .commit release.json)
+          mapfile -t files < <(jq -r '.files[]' release.json)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $tag"; exit 1; }
+          [[ "$commit" == "$GITHUB_SHA" ]] || { echo "built $commit, but this run is for $GITHUB_SHA"; exit 1; }
+          gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$commit" \
+            --title "Microsoft Dev Console $version" --notes-file release-notes.md
+          echo "Published $tag at $commit. Installed copies pick it up at their next check (hourly)." >> "$GITHUB_STEP_SUMMARY"

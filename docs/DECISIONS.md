@@ -4,6 +4,691 @@ Significant design and architecture decisions, newest first. Each entry says
 what was decided, what else was considered, and why. The code comments at the
 places named carry the detail.
 
+## 2026-12-18 - The PR check starts the app, secrets are scanned in CI, large files shrink by moves
+
+**Decision.** The PR check runs the smoke test on GitHub's Windows runner. A
+separate workflow runs gitleaks on every PR and push to main, docs included,
+from a release binary checked against a pinned SHA-256. docs/ROLLBACK.md says
+how to pull a release and go back. A change that reaches a tenant is done only
+after a TEST tenant has seen it. `src/assistant.js` and `src/main.js` shrink by
+moving self-contained parts out verbatim, starting with the PowerShell read-only
+classifier (`src/ps-read-only.js`) and the fence's path rules
+(`src/path-rules.js`).
+
+**Why.** The smoke test ran only at release, after the merge, or on the
+operator's PC, where its windows interrupt their work. The gitleaks hooks live
+outside the repo, so a fresh clone has none. Releases had been going out faster
+than their features met a real tenant. The classifier decides which commands
+need no approval card and had almost no tests of its own.
+
+**Alternatives considered.** Running the app tests in Docker, a VM or a hidden
+Windows desktop: containers cannot show a Windows app, a VM is a second machine
+to keep signed in, and the operator judged a hidden desktop not worth it. The
+gitleaks GitHub Action: one more third party holding the job token, for one
+command. Rewriting the two large files: the risk is in exactly the code that
+guards tenants.
+
+**Consequences.** Each code PR uses a little more of the Actions allowance, and
+Windows minutes count double. The gitleaks version and hash are raised by hand.
+Neither check blocks a merge: the plan has no required checks for a private repo.
+`smoke:release` still needs the operator's PC and opens a window.
+
+## 2026-12-18 - The signed-in release test is one command, its tenant chosen once
+
+**Decision.** `npm run smoke:release` (`scripts/smoke-release.js`) starts the
+dev copy from the checkout, opens the TEST tenant, sets Claude and Approve
+mode, runs `smoke:signed-in`, puts the settings back and quits the app. The
+operator chooses the TEST tenant once, at a terminal, confirming by typing
+TEST; the choice (profile id, tenant, the tenant id from the sign-in's token,
+the account's domain) is kept in the dev copy's data folder, not in git, and
+stops standing if any of them changes. An unconfirmed Microsoft sign-in stops
+it, and the test checks before every message that the chosen profile is on
+screen, on Claude in Approve mode. It passes only once GitHub holds the result.
+The gate is unchanged.
+
+**Why.** By hand it was four steps and two windows for every release, which is
+how it came to be skipped. Starting the app itself also closes a hole: the
+test could not tell which code a running app had been started from, or that
+its packages were older than package.json.
+
+**Alternatives considered.** An override for the gate: the test is the only one
+that shows approval cards work with a new engine. Running it in CI: that needs
+a tenant's and a Claude account's sign-ins stored at GitHub. Choosing the
+tenant by name or picking the first profile: the dev copy can hold client
+profiles, and the test reads from whichever tenant it opens, so neither a
+script nor an agent may choose.
+
+**Consequences.** It needs the operator's PC, unlocked sign-ins and some Claude
+usage, and it opens a window for a few minutes. An expired sign-in stops it.
+The test tenant stays the dev copy's last-used profile, since going back would
+open a client's tabs.
+
+## 2026-12-17 - The installer stays unsigned
+
+**Decision.** The installer and its updates stay unsigned: no signing
+service, no certificate, and no `publisherName`, so electron-updater checks
+only the sha512 in the release's own `latest.yml`. The risk this leaves is
+accepted and stated in SECURITY.md: whoever can publish to the repo controls
+the next update. The owner's GitHub account (strong 2FA, its tokens and
+devices reviewed) and the release gates (D: Releases built in CI; D:
+smoke:signed-in gates every release) are what guard it.
+
+**Why.** Only the operator installs the app, on their own PC, so SmartScreen
+reputation and endpoint rules for unsigned files do not apply, and updates
+through electron-updater raise no SmartScreen prompt. Signing would add update
+integrity only if the key sat outside the reach of whoever can publish. In CI
+it cannot: the key would be a repo secret, and on the free plan for a private
+repo there are no branch protections or required reviewers, so anyone who can
+push to main can run a workflow that uses it. A key kept only on the
+operator's PC would mean signing each installer by hand after the CI build
+and regenerating `latest.yml` and the blockmap, undoing the CI release.
+
+**Alternatives considered.** Azure Artifact Signing ($9.99 a month; open to
+individuals in the US and Canada only): a monthly cost the operator does not
+want for a personal tool, and the CI key-reach problem above still applies.
+An OV certificate (about $220-$510 a year, key on a hardware token or cloud
+HSM): cost, and awkward to use from CI. A self-signed certificate trusted on
+the operator's PC: no cost, but the same key-reach problem, and a root
+certificate added to Windows would let anyone holding its key sign software
+that machine trusts.
+
+**Reopen it when** someone else installs the app, it runs on a managed
+machine whose endpoint rules may block unsigned executables, the repo goes
+public (free signing programs such as SignPath Foundation are for open-source
+projects), or GitHub's plan gains branch protection or environment reviewers
+for this repo, which would let a CI key be kept from a mere push.
+
+## 2026-12-17 - smoke:signed-in gates every release
+
+**Decision.** No release is published unless `npm run smoke:signed-in` passed
+on the exact commit being released. The test posts its result as a GitHub
+commit status (context `smoke:signed-in`, description only "N/M checks
+passed") on a clean working tree whose commit is on GitHub: `pending` when
+it starts, then success or failure, so a run that is killed or hangs closes
+the gate rather than leaving an earlier success standing; `scripts/release.js` reads the commit's statuses before
+building and refuses unless the newest `smoke:signed-in` one is a success
+(`scripts/signed-in-gate.js`). A dry run, or an unticked Publish, only warns.
+There is no override. The Release workflow's token gains `statuses: read`.
+
+**Why.** It is the only check that runs real agent turns (the gate, cards,
+the popout, the bundled CLI), and it was skipped for 3.7.39 and 3.7.40 to
+3.7.42, while the frames, pointer tools and fuses all change what a turn
+touches. It cannot run in CI: it needs a signed-in test tenant and a Claude
+account. A commit status carries its result to wherever the release runs,
+local or CI, pinned to one commit, without a file committed after the fact.
+
+**Alternatives considered.** A record file in the repo: committing it makes a
+new commit the record does not describe. A tree hash instead of a commit: a
+docs change would not need a re-run, but a status is simpler and exact. A
+checklist step or a prompt in release.js: that is what was skipped. An
+override flag: the point is that it cannot be skipped quietly; if one is ever
+needed, it should be a decision of its own.
+
+**Consequences.** Every commit that is released needs its own run, so a
+docs-only commit merged after the run means running it again. The test cannot
+see which code the running app was started from (the installed build refuses
+the debugging port, so it is always a source run); the checklist says to
+restart after pulling. The status is posted with the owner's gh token, and
+holds no tenant data.
+
+## 2026-12-17 - Releases built in CI, published only when asked
+
+**Decision.** Releases are built by `.github/workflows/release.yml`, started
+by hand on main. Its build job (Windows, read-only token) fetches the
+speech-to-text files, checks them against the app's own pins, runs
+`npm run smoke`, then `scripts/release.js --ci`: the same gates as a local
+release, and the build. Its publish job (Linux, the only write token) runs only
+when Publish was ticked, and creates the release at the commit that was built.
+`npm run release` stays as the fallback. The speech-to-text files (not in git)
+live as a zip on the `vendor-whisper-b5130` prerelease; `scripts/vendor.js`
+fetches them and every build, local or CI, checks them with
+`verifyEngineDir` against PINS in `src/voice-engine.js`, the check the app
+runs at launch. This reverses the 2026-12-02 entry's rejection of building in
+Actions; the PR check still builds nothing.
+
+**Why.** A release built on the operator's PC carries whatever is on that PC:
+a compromised machine, a stray local change in a gitignored file, or a
+different `vendor\` would ship to every installed copy, and nothing records
+what was built from what. Nothing checked `vendor\` at all before this (the
+upstream build gate that did was not recovered). In CI each release comes from
+a clean machine, from the commit on main, with a log, and smoke runs on a
+machine that is not the developer's.
+
+**Alternatives considered.** Rebuilding `vendor\` from the upstream downloads
+on the runner: the Visual C++ runtime DLLs come from the machine's Visual
+Studio, so the runner's would not match the pins. Tag-triggered releases: a
+tag pushed by mistake would publish to every installed copy. Removing
+`npm run release`: no way to release when Actions is down. Build provenance
+attestations: not available for private repositories on this plan.
+
+**Consequences.** About 15-20 billed Windows minutes per release (Windows
+counts double on a private repo); the publish job runs on Linux. The vendor
+prerelease must never become a full release (installed copies would read it as
+the latest) and its asset is never replaced; a new whisper build gets a new tag
+and new PINS. A dry run (`--dry-run`, or an unticked Publish) of a version
+already released now builds with a warning, so main can be checked any time.
+The installer is still unsigned, so integrity on install still rests on the
+sha512 in `latest.yml` (see The installer stays unsigned).
+
+## 2026-12-17 - Dependabot alerts and weekly version updates
+
+**Decision.** Dependabot alerts are on for the repo (a repo setting, not in
+git). `.github/dependabot.yml` opens weekly, grouped version-update PRs for npm
+and GitHub Actions. Agent SDK patches, the Electron stack (electron,
+electron-builder, electron-updater, @electron/*), other npm minor/patch updates
+and the actions each get one PR. Agent SDK minors and every npm major come one
+PR each: the Claude and Codex SDKs are 0.x, where a "minor" can break (codex-sdk
+0.173 did), and a major is a deliberate upgrade. Every update waits 7
+days after its release (`cooldown`). Dependabot security updates (automatic
+PRs for alerts) stay off.
+
+**Why.** `npm audit` runs only when a PR or release does, and it never sees
+Chromium fixes: Electron sat at 45.6.1 while 45.7.0 and 45.8.0 shipped
+Chromium security backports (bumped by hand in #171). The SHA-pinned actions
+in pr-check.yml never move on their own. Alerts report new advisories as they
+are published; version updates keep pins from going stale.
+
+**Alternatives considered.** No cooldown (Dependabot's default is 3 days): a
+hijacked npm release is usually pulled within days, and a week's delay costs
+little against what the app holds. Ungrouped PRs: one per package each week,
+each running the Windows PR check against the private repo's minutes. Security
+updates on: the first scan's 27 alerts are all in build tools
+(tar, minimatch, glob, semver under electron-builder), accepted in the
+2026-12-02 entry (releases gate on shipped packages); their fixes are majors
+the builder does not support, so the PRs would fail.
+
+**Consequences.** Merging an agent SDK PR or an electron PR needs
+`npm run smoke:signed-in` (and for electron, a packed build's fuses read back)
+before the next release; the PR check runs no agent turn and builds nothing. The open build-tool alerts stay listed until electron-builder
+moves to tar 8.
+
+## 2026-12-17 - Electron fuses on the installed build
+
+**Decision.** `build.electronFuses` in package.json sets the installed exe's
+fuses at build time: run-as-Node, `NODE_OPTIONS` / `NODE_EXTRA_CA_CERTS` and
+`--inspect` are off; cookie encryption, embedded asar integrity and
+asar-only loading are on. `grantFileProtocolExtraPrivileges` stays on.
+tests/unit/invariants.test.js pins the whole set. An installed build also
+exits at once when started with `--remote-debugging-port` or
+`--remote-debugging-pipe` (top of `src/main.js`), which are Chromium's and
+covered by no fuse; there is no opt-in, and source runs keep them for the
+smoke tests.
+
+**Why.** The app holds sign-in sessions and tokens for client tenants. With
+the default fuses its own exe was a ready tool for reaching them: started as
+plain Node (`ELECTRON_RUN_AS_NODE`), with code loaded into it (`NODE_OPTIONS
+--require`), or with a debugger attached (`--inspect`, or Chromium's remote
+debugging port). app.asar could be edited, and Chromium kept portal cookies in
+plaintext on disk (checked: a test cookie's value was readable in the Cookies
+file), so any copy of the data folder (a backup, a synced or imaged profile)
+carried live sessions.
+
+**Limits.** This raises the bar; it does not stop a program already running
+as the operator. Such a program can decrypt the cookies itself through DPAPI,
+as infostealers do. The install is per-user (`perMachine: false`), so it can
+also replace the exe with an unfused Electron of the same version. And asar
+integrity covers app.asar only: the packages in `build.asarUnpack`
+(`@modelcontextprotocol/sdk`, the agent SDKs, jszip, node-pty, vendor) load
+from app.asar.unpacked, which nothing checks (see the backlog). Cookie encryption
+protects copies of the data, not a live session on a compromised account.
+
+**Checked on a packed build** against a throwaway data folder: each of the
+three launch routes did nothing, a cookie was stored encrypted (`v10`), a
+plaintext cookie written before the fuse was still read after it (so an
+update keeps every sign-in), and an archive with one header byte changed was
+refused at startup, as was a start with either debugging switch (before any
+data folder was created). The agents are unaffected: claude.exe and codex.exe are
+native binaries, and Codex reaches the app's tools over in-process HTTP, not
+a Node child.
+
+**Consequences.** Cookie encryption is one-way: a build without it cannot read
+the encrypted cookies, so going back to an older version (or dropping the fuse)
+signs every profile out. Smoke tests run the dev electron.exe, which has no
+fuses, so a fuse change needs a packed build checked by hand.
+
+**Alternatives considered.** Turning `grantFileProtocolExtraPrivileges` off:
+the main window loaded blank (index.html failed with ERR_FILE_NOT_FOUND). Doing
+it means serving the renderer from a custom protocol instead of `file://`
+(see the backlog). Leaving cookie encryption off to keep downgrades possible: the
+plaintext sessions are the bigger risk.
+
+## 2026-12-17 - Pointer tools: real clicks and typing at a point on a screenshot
+
+**Decision.** Two tenant-agent tools, `portal_click_at` and `portal_type_at`,
+act at a point on the latest screenshot, sending trusted mouse and keyboard
+events through the Chrome DevTools Protocol (`wc.debugger`, attached for one
+action only, with focus emulated so the operator's focus is never taken). A
+point is taken only from the tab's latest screenshot (an id from current_page
+with `screenshot: true`, or from the last pointer action), at most 2 minutes
+old, with the page still at its address; every other portal action makes the
+picture stale (`src/portal-pointer.js`). Before sending, the node under the
+point is found with `DOM.getNodeForLocation`, followed into cross-site frames
+through their own sessions; every frame up to the top must pass the step-1
+frame rules, and the control is judged in its own frame with the same
+NAV_CLASSIFY / NAV_CLASSIFY_INPUT checks as portal_click and portal_type.
+Password fields and non-fields are refused for typing, and with intent
+"navigate" only Tab or Escape may follow the text (Enter can submit a form, an
+arrow key can pick an option). Just before sending, the control's frame is
+guarded (a window capture listener cancels any trusted press, release or click
+whose target is outside the judged control) and the point is hit-tested again;
+a different node there means nothing is sent. Delivery of a click and focus
+for typing (in a frame that has the focus) are checked afterwards; a click
+that went astray is reported as sent but not delivered, and one whose page was
+replaced straight after (a click that navigates) as done but unconfirmed. The
+guard comes off in a finally, and takes itself off after 15 s regardless. Every
+pointer change the gate lets through is recorded against its exact arguments
+(`_pointerPins`, like app_action's pins), and the tool refuses one with no
+record. On a card, the point is hit-tested first, the card shows the control
+actually there, and the record holds that element's identity (frame id and
+the browser's node id) with its label; the approved call refuses if the
+element under the point is not that one. An approved point is held to 10
+minutes from its screenshot instead of 2, since the card may wait. Each
+result returns a fresh screenshot and id. Gating is portal_click's: intent,
+ticket, card, the per-turn cap, Read-only and background refusals.
+
+**Alternatives considered.** `wc.sendInputEvent` (needs the window focused for
+keyboard input, so it would take focus from the operator). Clicking by script
+at `elementFromPoint` (not trusted, and cannot see into cross-site frames).
+Gating every pointer click as a change (an approval card for every tab
+switch). Matching iframe elements to WebFrameMain objects by URL (ambiguous).
+
+**Rationale.** The element map misses controls drawn without a role, on a
+canvas or in custom widgets, and some controls ignore a scripted click. A
+person works from what they see, and so can the agent. The screenshot id and
+the in-page checks keep a point from landing on something other than what the
+agent looked at, or in a frame the map would not have shown. Known limits: the
+browser routes the real click by its own hit test, which can briefly differ
+from the DOM's. A misrouted click inside the judged control's frame is
+cancelled; one routed into a different frame cannot be stopped from here and
+is only reported (the re-check just before sending keeps that window small). The approval card shows the control's
+tag and label, not a crop of the screenshot.
+
+## 2026-12-17 - Portal tools map and act inside embedded frames, including Azure blade frames
+
+**Decision.** portal_snapshot (and the map each action returns) covers the top
+document and every embedded frame on screen whose own address, and every
+ancestor's, passes `isDrivableFrameUrl` (`src/capture.js`). The top document
+is mapped with refs from 0, frames with refs from 160; the top document gives
+up all but 100 of its 160 only when frames add elements, and only refs in the
+range a frame was given are taken from it. A frame counts as on screen when an
+IntersectionObserver probe inside it sees part of its viewport in the top
+page's (in a hidden view nothing renders, so all frames are taken). The map
+lists frames' elements first under a heading per host, so clipping drops the
+portal's menus before the blade. portal_click, portal_type and portal_scroll to
+a ref run only in the frame the latest map gave that ref to, checked again
+before acting; scrolling with no ref picks the largest panel on screen
+(`src/portal-frames.js`, `mapFrames`/`frameOfRef` in `src/main.js`).
+`isDrivableFrameUrl` is `isDrivableUrl` plus https frames under
+`portal.azure.net`, where the Azure portal draws its React and extension
+blades. That host is a frame rule only: the top page and portal_navigate still
+use `isDrivableUrl`, which refuses it. Gating (intent, ticket, card, per-turn
+cap, Read-only, background) is unchanged.
+
+**Alternatives considered.** Map every frame regardless of host (a portal can
+embed a customer's or a stranger's page). Add `portal.azure.net` to
+`ADMIN_HOST` (would also let portal_navigate open it as a page, which nothing
+needs). Ref strings naming the frame ("f2:15") instead of running numbers
+(changes every tool's input and the agent's habits for no gain).
+
+**Rationale.** Many Azure, Entra and Intune blades render in iframes, so the
+map showed the portal's menus and none of the blade's controls, and the agent
+could not reach them. current_page already read every frame's text. Each frame
+is judged by its own address and its ancestors' because the top page's says
+nothing about who wrote an embedded one. Hidden frames are left out because
+the portal keeps earlier blades alive in hidden iframes, whose controls the
+operator cannot see. Known limits: Microsoft hosts onboarded partner
+extensions under `portal.azure.net`, so partner-written UI there can be
+mapped and clicked (gated as everywhere, labels untrusted); a
+`visibility:hidden` iframe is not detected as hidden; elements are still
+clicked by script, not by trusted input; an action's result carries no
+screenshot (later steps).
+
+## 2026-12-15 - One shared Terraform provider cache, verified by lock file hashes
+
+**Decision.** terraform_run sets `TF_PLUGIN_CACHE_DIR` to
+`<userData>/terraform-plugin-cache` for every profile and folder, and removes
+`TF_PLUGIN_CACHE_MAY_BREAK_DEPENDENCY_LOCK_FILE` from its environment. The 14
+compositions' lock files were regenerated with `terraform providers lock
+-platform=windows_amd64 -platform=linux_amd64` (no version changed), and a
+test requires at least two `h1:` hashes per provider. The cache is set only when
+`terraform version -json` reports 1.4 or later (earlier versions trusted a
+cache entry without the lock-file check), and inits run one at a time, since
+Terraform does not promise the cache is safe for concurrent writers. The
+operator's own Terraform CLI config is left alone; it could relax the check,
+and it is theirs.
+
+**Alternatives considered.** A cache per profile; no cache.
+
+**Rationale.** Every work folder's init downloaded the providers again (init
+p50 11 s, p90 41 s over 30 days; 8 of 18 terraform_run failures were init or
+provider downloads). Measured on a hub-and-spoke network composition, a fresh init took 38 s
+without the cache and 24 s with a warm one; module downloads are the rest. A
+provider binary is the same for every tenant and holds no credential, and
+Terraform checks a cached provider against the folder's lock file hashes
+before using it, which is why the relaxing variable is removed and why the
+lock files need hashes for more than the platform they were written on. On
+Windows Terraform copies providers out of the cache rather than linking them,
+so this saves time and download, not disk.
+
+## 2026-12-15 - current_page returns text first
+
+**Decision.** `current_page` returns the page's address, title and visible text,
+and attaches its screenshot only when the agent passes `screenshot: true` or
+when the page has under 200 characters of readable text (a remote desktop
+session in the browser, a canvas, a page still loading). The result says
+whether a screenshot is attached (with its saved path) and how to get one.
+The page is captured only when the picture will be attached. The text is now
+read from every frame, not just the top document (`combineFrameTexts`,
+`src/capture.js`): many blades draw inside iframes, and the top document
+alone is the portal's menus, which would pass for readable text and leave
+the agent with neither the blade nor its picture. The active-tab note on each
+operator message says how to ask, and a Custom API connection without images
+is not offered a screenshot it could never see.
+
+**Alternatives considered.** Keeping the screenshot on every call; sending the
+agent to portal_screenshot for pictures (it captures a named portal, saves a
+PNG and can navigate first, which is not "what the operator is looking at").
+
+**Rationale.** The 2026-12-15 usage review found 502 of 503 current_page calls
+in 30 days carried an image, each costing far more context than the text with
+it, while the text answers most "look at this" questions. A page whose text
+cannot describe it still gets its picture without being asked.
+
+## 2026-12-15 - Graph throttle retry is opt-in; the drift sweep opts in
+
+**Decision.** `GraphClient.request` takes `retryThrottle`: a throttled GET
+(429, or 503 with Retry-After) is waited out for as long as Retry-After asks,
+capped at 30 s, at most twice; a stop signal ends a wait at once, and a
+budget shared across requests bounds the waiting in all. `requestAll` passes it to every page. Only the drift sweep opts in;
+it also reads directory role members four roles at a time (`src/map-limit.js`)
+instead of all at once, and shares a 3-minute budget across the whole sweep:
+the scheduler stops a sweep at 10 minutes and a stopped sweep saves nothing
+for any tenant, so one throttled tenant must not wait the others out.
+
+**Alternatives considered.** Retrying every Graph GET in the client.
+
+**Rationale.** The sweep runs unattended and judged a throttled read as
+"unknown", which could file a wrong drift ticket or miss a real one; its
+unbounded role-member fan-out was the likeliest cause of the throttle. The
+agent's tools do not opt in: they already report a throttle to the model with
+the wait (`_formatResult`), and a silent 30 s retry inside a turn would hide
+it. Writes are never retried by the client.
+
+## 2026-12-15 - terraform_run: result first, offline actions without a sign-in
+
+**Decision.** Long terraform_run output now leads with Terraform's result: the
+summary lines (`Plan: ...`, `Apply complete!`, `No changes.`) and the Error:
+blocks, then the beginning and the end of the output with the middle counted
+and left out (`src/terraform-output.js`). The shaped output stays within 12,000
+characters; with a sign-in or unknown-outcome note in front, one result is at
+most 16,000 (before, 12,000 in all).
+workspace_run keeps the beginning and the end of a long output too. `fmt` and
+`validate` no longer wait on the profile's Azure CLI sign-in; they run with the
+operator's cloud variables removed and no credentials added. `plan` and
+`apply` wait 60 s on a locked state unless told otherwise, and every run sets
+`TF_IN_AUTOMATION=1`.
+
+**Alternatives considered.** A larger clip; returning only the summary with
+the full output in a workspace file; `terraform show -json` counts.
+
+**Rationale.** The old clip kept the first 12,000 characters, and Terraform
+prints its totals and errors last, so a large plan reached the model without
+them (2026-12-15 audit). Two `fmt` runs in 30 days failed on an expired
+sign-in that the action never needed. A shared provider cache and the saved
+plan flow are deferred (the backlog): the first needs lock files with hashes for
+every platform and a machine with Terraform to try, the second is a policy
+choice.
+
+## 2026-12-15 - hunting_query: Defender advanced hunting as a KQL tool beside log_query
+
+**Decision.** A tenant profile gets `hunting_query` (`src/hunting-query.js`): a
+read-only KQL query through Microsoft Graph's `POST /security/runHuntingQuery`
+(v1.0; Global, GCC High and DoD), returned as lines by log_query's formatter.
+Its query checks are log_query's, moved into one shared function
+(`kqlRefusal` in `src/log-query.js`), so the two KQL tools refuse exactly the
+same reach-out functions. It reads outside-written text, so it is in
+UNTRUSTED_SOURCE_TOOLS; it is allowed in background runs and subtask workers,
+as log_query is. The tenant prompt's tool routing sends Defender questions to
+it before the Defender portal.
+
+**Alternatives considered.** Letting graph_read send this one POST; the
+older Defender API (api.security.microsoft.com), which Microsoft is retiring
+(no data after 2027-02-01); a tool per Defender page (devices,
+vulnerabilities, recommendations).
+
+**Rationale.** The 2026-12-15 usage review (counts only) found about 300
+portal actions in the Defender portal, the largest share of portal driving
+left, and no tool for any of it. Most of those pages are views over advanced
+hunting tables, so one KQL tool answers them. A POST in graph_read would have
+carried no query checks; a separate tool keeps the KQL rules in one place and
+the hunting output marked as untrusted. The client waits 200 s, past the
+service's three-minute limit, and the Graph client's elevated-scope retry now
+keeps the caller's timeout.
+
+## 2026-12-15 - Named project files: naming, not access, and operator only
+
+**Decision.** The operator can give a file in a profile's workspace or added
+folders a short name and an optional note ("tracker", "CMMC hardening
+tracker") from the Files panel: right-click a file, then "Name for the
+assistant...". The names go into the profile's system prompt as one line
+(`src/project-files.js`), with a per-turn note when they change mid-
+conversation. Stored on the profile as `projectFiles`; at most 20, names and
+notes plain ASCII on one line. Tenant, AWS, Google Cloud and Playbook Center
+prompts carry the line; the Mailboxes, Ticket Center and Dashboard agents do
+not, since on the Custom API engine they have no file tools to open it with.
+
+**Alternatives considered.** Letting a named file sit anywhere on disk and
+granting the agent access to that one file; an agent tool to name files;
+leaving it to working notes (notes_update).
+
+**Rationale.** Naming a file the agent can already read opens nothing new, so
+the feature adds no file access and no new path rule; a file outside the
+profile's roots is refused with "Add its folder first". Granting per-file
+access would have needed a new rule in every engine's file fence (Codex's
+sandbox takes folders, not files). Only the operator names files, in the main
+window: an agent tool would let a conversation that read hostile text point
+"the tracker" at another file. Working notes are the agent's own words and
+capped for size; a file's name is the operator's, and the Files panel is where
+the file already is.
+
+## 2026-12-15 - pim_role_settings: PIM role settings as one shaped read
+
+**Decision.** A tenant profile gets `pim_role_settings` (`src/pim-settings.js`),
+which reads PIM role settings through Microsoft Graph v1.0 and returns them as
+plain lines: activation duration and requirements, approval and approvers,
+eligible and active assignment expiry, and (for one role or group)
+notifications and the last change. With no arguments it lists every Microsoft
+Entra role grouped by identical settings; `role` gives one role in full,
+`groupId` a group's PIM for Groups member and owner settings. GETs only, so it
+is a read like `graph_read`: no card, allowed in background runs and subtask
+workers, refused on AWS and Google Cloud profiles. Azure resource roles were
+added the same day as a `scope` argument (a subscription, resource group or
+management group): one ARM list, `roleManagementPolicyAssignments` at
+api-version 2020-10-01, whose rows carry the role name and the effective rules
+in the same rule ids as Graph's, so one formatter reads both. No $filter is
+documented there, so a role is picked from the list in the app.
+
+**Alternatives considered.** Leaving it to `graph_read`, which can reach the
+same endpoints; a playbook that tells the agent which `graph_read` calls to
+make.
+
+**Rationale.** The 2026-11-17 usage review found portal screenshots and clicks
+were most of the agents' tool use, and PIM settings were a named case. The
+answer is spread across three collections (assignments, the policy's 17 rules,
+role definitions) plus approver lookups, and the raw rules are large; agents
+went to the portal instead. One call that does the joins costs one approval-free
+step. Ids are held to GUIDs before they reach a `$filter` or a path, and a role
+name is only compared with the names Graph returned, so nothing the model
+passes is sent as filter text. Its output is the tenant's own configuration,
+so it is not marked as untrusted text.
+
+## 2026-12-14 - aws_read and gcp_read: allow lists of posture reads, pinned
+
+**Decision.** An AWS profile gets `aws_read` and a Google Cloud profile
+`gcp_read` (`src/cloud-read.js`), each only on its own provider's profiles, and
+each reads only what is named there: for AWS, listed actions of EC2, IAM, STS,
+RDS, ELB, Organizations, CloudTrail, CloudWatch Logs, KMS and Config, listed
+routes of GuardDuty and Security Hub (their findings reads are POSTs), and S3
+bucket settings; for Google, GETs on fifteen listed hosts plus Logging's
+`entries:list`, never Secret Manager `:access`, `alt=media`, serial port
+output or Cloud Asset full resource content, with Compute instance and project
+metadata and GKE `masterAuth` stripped from what comes back (the Google
+counterpart of EC2 user data, found by security review). AWS requests are signed in-app with SigV4 (`src/aws-sigv4.js`, checked
+against AWS's published examples). Pins: an AWS request naming another
+account, in an ARN or an owner/account field (Organizations excepted), is refused and S3 gets `x-amz-expected-bucket-owner`; a Google
+request must name the profile's project in its path and no other project,
+folder or organization anywhere (Cloud Storage: the bucket list only). Reads of
+events, logs and findings mark the conversation as having read outside text.
+Both run in background runs and subtask workers, as `azure_read` does.
+
+**Alternatives considered.** Reads by verb (Describe, List, Get...) less a deny
+list for AWS, and any GET for Google, which the first version did; a read/write
+split by HTTP method for AWS.
+
+**Rationale.** Code review of the first version found how much a deny list lets
+through: EC2 user data (`DescribeInstanceAttribute`), Redshift and Cognito
+credentials, Lambda environment variables, Secret Manager payloads, Cloud
+Storage object content, and `?project=<own>` passing the Google pin on any
+route. Both APIs are too large for a deny list to stay complete, so the tools
+name what they read, chosen for configuration and security posture, and refuse
+the rest with what is allowed. Role credentials can still read what other
+accounts share with this one, so the AWS pin is a rule on the request too.
+
+## 2026-12-14 - AWS profiles sign in to Identity Center in-app; Google through gcloud
+
+**Decision.** An AWS profile signs in to IAM Identity Center with the device
+authorization grant, run by Flightdeck over AWS's REST APIs (`src/aws-sso.js`:
+RegisterClient, StartDeviceAuthorization, CreateToken, then GetRoleCredentials
+for the profile's account and role). AWS's verification page opens in the
+profile's own partition. The SSO token and client registration are kept per
+profile, DPAPI-encrypted, in `<userData>/aws-sso.json`; role credentials stay in
+memory. Hosts are built from a validated region only, the start URL must be on
+awsapps.com, and the verification page opens only on AWS hosts or the start URL's
+own. A Google Cloud profile signs in with `gcloud auth login --no-launch-browser`
+under a `CLOUDSDK_CONFIG` of its own (`src/gcloud-signin.js`): Google's page opens
+in the profile's partition and the code is read from the address of Google's code
+page and handed to gcloud's stdin. That folder is `<userData>/gcloud-signin/<id>`,
+deliberately not the `cloud-cli/<id>/gcloud` folder agent processes get, so no
+agent shell can run gcloud as the client without a card; tokens come out only
+through main (`gcloud auth print-access-token`), as the AWS token does. gcloud is
+run through the SDK's bundled Python, never `gcloud.cmd`, as az is.
+
+**Alternatives considered.** For AWS: access keys pasted into each profile; `aws
+sso login` with a per-profile home for that one process. For Google: the
+operator's own OAuth client; AWS only for now.
+
+**Rationale.** `aws sso login` writes to one shared cache, so profiles signed in
+that way would share tokens. Access keys are long-lived, which AWS advises
+against. The in-app flow keeps each token with its profile, needs no AWS CLI, and
+hands the REST read tools exactly what they need. For Google, `gcloud` already
+honours `CLOUDSDK_CONFIG`, so it isolates per profile with no OAuth client to
+register and maintain, at the cost of needing the Google Cloud CLI installed. The
+operator has no client AWS accounts yet, so the AWS flow is tested against a fake
+AWS only (the backlog).
+
+## 2026-12-14 - The operator's own cloud stores are guarded, and read tools will use REST
+
+**Decision.** Two operator choices for AWS/GCP phase 2. First, the operator's
+own credential stores that a profile's folders cannot hide (`~/.aws`, including
+the SSO token cache the AWS CLI uses whatever its config says; `~/.boto`;
+`%LOCALAPPDATA%\AWSToolkit`, read by AWS Tools for PowerShell and the .NET
+SDK; `%APPDATA%\gcloud`) are guarded while they exist (`src/operator-stores.js`):
+the gate's file fence closes them (a path written with `~`, `%USERPROFILE%`,
+`$env:...` or `$HOME` is judged both as written and expanded, since the CLI's
+file tools expand only `~`, and `ps_run` now gets the same
+best-effort shell check as Bash), the aws CLI is refused while the SSO cache
+holds a token, AWS PowerShell while that cache holds one or the .NET store
+exists (the .NET SDK reuses the SSO cache too), and main tells the operator once
+per store, the SSO cache counting as its own, remembered only once the notice
+has actually been shown. Second, the AWS and Google Cloud read tools will call
+the providers' REST APIs directly, not the CLIs.
+
+**Alternatives considered.** A per-profile USERPROFILE, HOME and LOCALAPPDATA
+for every agent process; accepting the gap. For the read tools, running aws and
+gcloud behind an allow-list of read verbs.
+
+**Rationale.** A per-profile home would isolate the stores fully, but it also
+moves git, ssh, npm and .NET configuration for every agent shell, and the
+engines' own folders, which is a larger and riskier change for stores that do
+not exist on the operator's PC today. The guard changes nothing while they are
+absent, and it is honest about its limits: the command checks are best effort,
+like the file fence for a shell (the RULING in `_touchesTicketRepo`), an SDK
+script still reaches the SSO cache, and Codex runs its own commands outside the
+gate, which the notice says. The guard keys on a store holding something, so an
+empty folder costs nothing. REST keeps the gate's existing rule (a read is a GET,
+or a named read-only query) and needs no CLI install; an allow-list of CLI verbs
+would need maintaining as both CLIs grow.
+
+## 2026-12-14 - AWS and Google Cloud credentials are private to a profile
+
+**Decision.** `src/cloud-cli-env.js` drops every `AWS_*`, `GOOGLE_*`, `GCLOUD_*`
+and `CLOUDSDK_*` variable, plus `BOTO_CONFIG` and `BOTO_PATH`, from each agent
+child process (`_profileProcessEnv`, `_azureProcessEnv`), and points
+`AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE` and `CLOUDSDK_CONFIG` at
+`<userData>/cloud-cli/<profileId>`. It also turns off the EC2 and Compute
+Engine metadata lookups. Terminals inherit this and are refused without the
+folders; the PowerShell bridge now starts from `_profileProcessEnv` too (it
+used to inherit everything, Azure secrets included); a deleted profile's folder
+is removed. It applies to every profile, Microsoft ones included.
+
+**Alternatives considered.** A list of known credential variable names;
+isolating only AWS and Google Cloud profiles; moving the home folder
+(`USERPROFILE`/`HOME`) for agent processes.
+
+**Rationale.** Both providers add credential variables often, so a list would
+miss the next one and hand it on; whole prefixes cost only the region
+variables, which phase 2 sets per profile anyway. A Microsoft profile's shell
+could run `aws` or `gcloud` as the operator just as easily, so isolating only
+the new clouds would leave the old gap. A per-profile home would also move git,
+npm and ssh configuration, so it waits until the one thing that needs it, the
+AWS SSO token cache, is dealt with in phase 2 (the backlog). userData rather than
+the data folder because the data folder can be in OneDrive, and these folders
+will hold sign-in tokens.
+
+The engines' own processes (the Claude CLI, Codex) get the isolated
+environment too, because their shell tools inherit it. So Claude Code through
+Bedrock or Vertex configured in the operator's own environment
+(`CLAUDE_CODE_USE_BEDROCK`, `AWS_*`, `GOOGLE_*`) would stop authenticating.
+Flightdeck runs Claude through claude.ai accounts (`CLAUDE_CONFIG_DIR`) and
+offers neither, so that is accepted; supporting one would mean handing its
+credentials to the engine without its shell, which the CLI does not offer. A
+workspace profile's terminals get their own folders
+(`<userData>/cloud-cli-terminal/<id>`), as they do for Azure, so a sign-in made
+there never reaches the workspace's agent. A PowerShell session keeps the
+environment it started with until the idle reaper ends it; nothing in it
+changes during a run today, and phase 2's sign-in should end the profile's
+session when it signs in.
+
+## 2026-12-11 - AWS and Google Cloud are clouds with a provider, not a new profile layer
+
+**Decision.** AWS and Google Cloud join the cloud rail as two more clouds
+(`aws`, `gcp`), each tagged `provider` in `src/portals.js` CLOUDS and listed in
+`src/clouds.js` OTHER_PROVIDER_CLOUDS (`providerOf`, `isOtherProviderCloud`).
+Phase 1 gives them console pages only. Such a profile has no Microsoft sign-in,
+and every Microsoft path refuses it on its own line: graph-auth's `cloudConfig`
+throws `other-provider` instead of falling back to Commercial (and so does
+`getToken`, before its cache); `_buildServer` leaves out MICROSOFT_TOOLS
+(`src/tool-classes.js`) and the operator's `app_*` tools; the gate refuses them
+in every mode; the prompt, modes text and doctrine name none of them; and the
+drift sweep, Message Center sweep and accounting schedule walk
+`microsoftTenantProfiles()` only. "Government cloud" is now the catalog's
+`gov` flag (`isGovCloud`), not "anything but Commercial".
+
+**Alternatives considered.** A `provider` field on the profile above `cloud`,
+with the account or project in place of the tenant; refusing agent runs on
+AWS/GCP profiles entirely until phase 2.
+
+**Rationale.** Everything per-cloud (profiles, session partitions, portals,
+favorites, the rail, the other-cloud URL refusal) already keyed on the cloud id,
+so a cloud with a provider reused all of it, where a profile-level provider
+would have touched every tenant-keyed module. The one dangerous default was
+graph-auth's fall-back to Commercial for an id it does not know: on an AWS
+profile it would have opened a Microsoft sign-in in that profile's session and
+minted a token for whichever account answered. Refusing it there, and again in
+the tool list and the gate, means no single later change can hand an AWS
+profile a Microsoft path. The agent stays on those profiles because tickets,
+notes, evidence, documents and portal automation work in any cloud.
+
 ## 2026-12-09 - Message search: one match rule, read on demand, open to the popout
 
 **Decision.** The assistant's find bar (the conversation on screen) and the

@@ -89,10 +89,18 @@ function lastErrorLine(tail) {
     .slice(0, 300);
 }
 class PowerShellBridge {
-  constructor({ auth, store, cloudName }) {
+  // envFor(profileId) gives the environment a profile's session starts with:
+  // main hands in the one the agent's other tools get
+  // (Assistant._profileProcessEnv), which drops the operator's own Azure, AWS
+  // and Google Cloud credentials. ps_run runs what an agent wrote, so its
+  // session inherited all of them while it was spawned with no env at all.
+  // When envFor is given and has no answer, the session is refused rather
+  // than started with the operator's environment.
+  constructor({ auth, store, cloudName, envFor = null }) {
     this.auth = auth;
     this.store = store;
     this.cloudName = cloudName;
+    this.envFor = typeof envFor === 'function' ? envFor : null;
     // Found on first use (see the exe getter), not here: main builds the bridge
     // before the window exists, and the PATH search took from a quarter of a
     // second to over one on every launch, for a binary that is only needed
@@ -150,15 +158,27 @@ class PowerShellBridge {
     let s = this.sessions.get(profileId);
     if (s && s.alive) return s;
     s = { proc: null, pending: new Map(), buf: '', nid: 0, connected: new Set(), alive: true, lastUsed: Date.now() };
+    let env;
+    if (this.envFor) {
+      try { env = this.envFor(profileId); } catch { env = null; }
+      if (!env || typeof env !== 'object') {
+        s.alive = false;
+        s.why = 'ERROR: could not start PowerShell: this profile\'s environment could not be prepared.';
+        this._drain(s, s.why);
+        return s;
+      }
+    }
     let proc;
     try {
       proc = spawn(this.exe, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', DRIVER], {
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
+        ...(env ? { env } : {}),
       });
     } catch (e) {
       s.alive = false;
-      this._drain(s, 'ERROR: could not start PowerShell (' + e.message + ').');
+      s.why = 'ERROR: could not start PowerShell (' + e.message + ').';
+      this._drain(s, s.why);
       return s;
     }
     s.proc = proc;
@@ -243,7 +263,9 @@ class PowerShellBridge {
       return Promise.resolve('ERROR: the secret for this command has a line break in it, so it was not sent.');
     }
     const s = this._session(profileId);
-    if (!s.alive || !s.proc) return Promise.resolve('ERROR: PowerShell session is not available.');
+    // A session that never started says why (s.why), rather than the generic
+    // line, which left the agent nothing to tell the operator.
+    if (!s.alive || !s.proc) return Promise.resolve(s.why || 'ERROR: PowerShell session is not available.');
     const id = 'c' + ++s.nid;
     // Use is measured at both ends of a command (here and when it answers),
     // so a long command does not leave the session looking idle the moment

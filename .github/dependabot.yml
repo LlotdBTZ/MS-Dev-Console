@@ -1,0 +1,79 @@
+# Dependabot version updates: a weekly PR per group when something is out of
+# date (docs/DECISIONS.md, 2026-12-17 Dependabot). Each PR runs the PR check
+# like any other; review it, merge it, and run the release checks as usual.
+#
+# Electron's patch and minor releases carry Chromium security fixes that npm
+# audit never reports (Chromium CVEs are not npm advisories), which is how 45.6.1
+# fell three releases behind unnoticed. The SHA-pinned actions in
+# .github/workflows likewise never move unless something bumps them.
+#
+# Every update waits 7 days after its release (cooldown) before a PR is opened,
+# so a hijacked package version is usually caught and pulled before it reaches
+# this repo. Security updates skip the cooldown. Packages are pinned to exact
+# versions in package.json, and Dependabot keeps them exact.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    # A dependency goes to the first group it matches; one that matches none
+    # comes as its own PR. Majors match no group: they need a deliberate
+    # upgrade (see the Electron 38 to 45 entry in docs/DECISIONS.md).
+    groups:
+      # The agent runtimes change how turns run; merging them needs
+      # npm run smoke:signed-in before the next release. Patches only: the
+      # Claude and Codex SDKs are 0.x, where a "minor" (0.173 to 0.174) can
+      # break, as codex-sdk 0.173 did, so each minor comes as its own PR.
+      agent-sdks:
+        patterns:
+          - '@anthropic-ai/*'
+          - '@openai/*'
+          - '@modelcontextprotocol/*'
+        update-types: [patch]
+      # Electron and the tools that build and update the installed app:
+      # electron-builder writes the fuses (package.json build.electronFuses),
+      # electron-updater ships in the app. Merging needs a packed build's fuses
+      # read back and smoke:signed-in before the next release.
+      electron:
+        patterns:
+          - electron
+          - electron-builder
+          - electron-updater
+          - '@electron/*'
+        update-types: [minor, patch]
+      # Everything else. The two groups' packages are excluded so a minor
+      # that the agent-sdks group leaves out comes alone, not in here.
+      npm-minor-patch:
+        patterns:
+          - '*'
+        exclude-patterns:
+          - '@anthropic-ai/*'
+          - '@openai/*'
+          - '@modelcontextprotocol/*'
+          - electron
+          - electron-builder
+          - electron-updater
+          - '@electron/*'
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: chore
+      include: scope
+    groups:
+      actions:
+        patterns:
+          - '*'

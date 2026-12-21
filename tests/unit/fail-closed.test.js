@@ -126,7 +126,9 @@ test('only a real sign-in failure from Codex forfeits the thread', () => {
 
 test('no terminal runs in an agent\'s empty Azure folder, shared or per profile', () => {
   const { terminalEnv } = require('../../src/terminals');
-  const base = { Path: 'C:/Windows' };
+  // With the AWS and gcloud folders the base always carries, so only the
+  // Azure folder decides here.
+  const base = { Path: 'C:/Windows', AWS_CONFIG_FILE: 'C:/data/cloud-cli/p1/aws/config', AWS_SHARED_CREDENTIALS_FILE: 'C:/data/cloud-cli/p1/aws/credentials', CLOUDSDK_CONFIG: 'C:/data/cloud-cli/p1/gcloud', GOOGLE_APPLICATION_CREDENTIALS: 'C:/data/cloud-cli/p1/gcloud/adc.json', BOTO_CONFIG: 'C:/data/cloud-cli/p1/gcloud/boto' };
   assert.ok(terminalEnv({ ...base, AZURE_CONFIG_DIR: 'C:/data/azure-none' }).error);
   assert.ok(terminalEnv({ ...base, AZURE_CONFIG_DIR: 'C:/data/azure-none/p1' }).error);
   assert.ok(terminalEnv({ ...base, AZURE_CONFIG_DIR: 'C:/data/azure-cli/p1' }).env);

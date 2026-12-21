@@ -1,7 +1,7 @@
 {
   "name": "flightdeck",
   "productName": "Microsoft Dev Console",
-  "version": "3.7.39",
+  "version": "3.7.44",
   "description": "Windowed workspace for Microsoft admin portals across Commercial and GCC High clouds",
   "main": "src/main.js",
   "author": "Joseph Muell",
@@ -17,14 +17,15 @@
     "test": "node --test \"tests/unit/*.test.js\"",
     "smoke": "node tests/smoke/app.smoke.js",
     "smoke:signed-in": "node tests/smoke/signed-in.smoke.js",
+    "smoke:release": "node scripts/smoke-release.js",
     "pack": "electron-builder --win --dir --publish never",
     "dist": "electron-builder --win --publish never",
     "release": "node scripts/release.js"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.337",
+    "@anthropic-ai/claude-agent-sdk": "0.3.345",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@openai/codex-sdk": "0.174.0",
+    "@openai/codex-sdk": "0.176.0",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "docx": "9.16.2",
@@ -34,7 +35,7 @@
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
-    "electron": "45.6.1",
+    "electron": "45.8.1",
     "electron-builder": "26.18.0",
     "eslint": "10.16.0",
     "globals": "17.15.0"
@@ -47,6 +48,16 @@
       "productName": "Microsoft Dev Console"
     },
     "npmRebuild": false,
+    "electronFuses": {
+      "runAsNode": false,
+      "enableCookieEncryption": true,
+      "enableNodeOptionsEnvironmentVariable": false,
+      "enableNodeCliInspectArguments": false,
+      "enableEmbeddedAsarIntegrityValidation": true,
+      "onlyLoadAppFromAsar": true,
+      "loadBrowserProcessSpecificV8Snapshot": false,
+      "grantFileProtocolExtraPrivileges": true
+    },
     "directories": {
       "output": "dist"
     },
@@ -82,6 +93,11 @@
       "repo": "flightdeck",
       "private": true,
       "releaseType": "release"
+    }
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
     }
   }
 }

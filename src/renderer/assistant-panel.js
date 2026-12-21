@@ -469,6 +469,9 @@ function renderContext(dirs) {
       const left = await askMain('Removing the folder', () => window.cockpit.assistantRemoveContext(d));
       if (left && left.error) { x.disabled = false; $('asst-status').textContent = left.error; return; }
       renderContext(left || []);
+      // The Files panel lists the folder and any file named in it; redraw it
+      // so neither shows as reachable after the folder is gone.
+      if (typeof filesOpen !== 'undefined' && filesOpen) loadFilesPanel();
     });
     chip.append(nm, x);
     bar.appendChild(chip);
@@ -2187,9 +2190,20 @@ function addApproval(pid, d, engine = activeEngine) {
   } else if (d.kind === 'bash' || d.kind === 'pwsh') {
     pre.textContent = d.command || JSON.stringify(d.input, null, 2);
   } else if (d.kind === 'portal') {
+    // A pointer action (portal_click_at, portal_type_at) names a point on a
+    // screenshot instead of a ref, and may press one key after typing.
+    const where = d.point
+      ? `at ${d.point.x}, ${d.point.y} on screenshot ${d.point.shot}`
+      : `(ref ${d.ref})`;
     pre.textContent =
-      (d.action === 'type' ? 'Type into element' : 'Click element') + ` (ref ${d.ref}) in the portal` +
-      (d.action === 'type' && d.text != null ? `\n\nText: ${d.text}` : '');
+      (d.action === 'type' ? 'Type into element ' : 'Click element ') + where + ' in the portal' +
+      // What the page has under the point when the card was raised, so the
+      // operator approves the real control and not only the agent's label.
+      (d.point ? '\n\nUnder that point: ' + (d.target
+        ? `${d.target.tag || ''} "${d.target.label || ''}"` + (d.target.frame ? ` in frame ${d.target.frame}` : '')
+        : 'not checked') : '') +
+      (d.action === 'type' && d.text != null ? `\n\nText: ${d.text}` : '') +
+      (d.key ? `\nThen press: ${d.key}` : '');
   } else if (d.kind === 'file') {
     const i = d.input || {};
     const content = i.content ?? i.new_string ?? i.new_str ?? '';

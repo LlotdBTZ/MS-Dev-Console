@@ -27,7 +27,7 @@ const WRITING_TOOLS = new Set([
   // apply creates and destroys Azure infrastructure, and init and fmt change
   // local state, so the tool as a whole writes whatever one call intends.
   'terraform_run',
-  'portal_click', 'portal_type',
+  'portal_click', 'portal_type', 'portal_click_at', 'portal_type_at',
   'ps_run', 'ps_connect_exchange', 'ps_connect_graph',
   'mail_draft',
   'playbook_update_resolve',
@@ -70,7 +70,7 @@ const WRITING_TOOLS = new Set([
 const DESTRUCTIVE_TOOLS = new Set([
   'graph_write', 'azure_write', 'graph_elevate',
   'acr_remote_build', 'terraform_run',
-  'portal_click', 'portal_type', 'ps_run',
+  'portal_click', 'portal_type', 'portal_click_at', 'portal_type_at', 'ps_run',
   'playbook_update_resolve',
   // A catalog operation can delete a record or void a payment, so no MCP
   // client may read it as merely writing.
@@ -83,6 +83,7 @@ const DESTRUCTIVE_TOOLS = new Set([
 // tool can be in both (capture_evidence reads the tenant and writes a file).
 const OUTSIDE_TOOLS = new Set([
   'graph_read', 'azure_read', 'log_query', 'service_messages', 'service_health',
+  'pim_role_settings', 'hunting_query',
   'microsoft_learn_search',
   'mail_list', 'mail_search', 'mail_read',
   'portal_navigate', 'portal_scroll', 'portal_snapshot', 'portal_screenshot', 'current_page',
@@ -96,6 +97,8 @@ const OUTSIDE_TOOLS = new Set([
   // Reads one of the operator's own applications over the network. Read-only,
   // not local, and emphatically not a read of the tenant.
   'app_read',
+  // AWS and Google Cloud API reads for their own profiles (src/cloud-read.js).
+  'aws_read', 'gcp_read',
 ]);
 
 // The writes that stay inside Flightdeck's own files on this machine: the
@@ -107,6 +110,26 @@ const LOCAL_WRITING_TOOLS = new Set([
   'ticket_from_portal', 'ticket_link_portal',
   'workspace_write', 'workspace_edit', 'workspace_run',
   'make_docx',
+]);
+
+// MICROSOFT ONLY: the call needs this profile's Microsoft sign-in (Graph, ARM,
+// Log Analytics, Exchange or Graph PowerShell), an Azure CLI sign-in, or a
+// Microsoft-published feed, or it works on Graph data (the config snapshots
+// and the low-risk agreements). A profile in an AWS or Google Cloud cloud is
+// built without these (Assistant._buildServer) and its gate refuses them
+// (Assistant._canUseTool), because each one would otherwise ask graph-auth
+// for a token it now refuses or run az against a folder with no sign-in.
+// What stays for those profiles - portal automation, tickets, mail, notes,
+// evidence, documents, playbooks, web_fetch - works the same in any cloud.
+// tests/unit/tool-classes.test.js checks this set against the tenant tool list.
+const MICROSOFT_TOOLS = new Set([
+  'graph_read', 'graph_write', 'graph_elevate',
+  'azure_read', 'azure_write', 'log_query', 'pim_role_settings', 'hunting_query',
+  'service_messages', 'service_health', 'ticket_from_service_message',
+  'ps_connect_exchange', 'ps_connect_graph', 'ps_run',
+  'lowrisk_propose',
+  'config_snapshot', 'config_diff', 'config_snapshots',
+  'terraform_run', 'acr_remote_build',
 ]);
 
 // The MCP annotations for one tool, by bare name. Honest rather than
@@ -124,4 +147,4 @@ function toolAnnotations(bareName) {
   };
 }
 
-module.exports = { WRITING_TOOLS, DESTRUCTIVE_TOOLS, OUTSIDE_TOOLS, LOCAL_WRITING_TOOLS, toolAnnotations };
+module.exports = { WRITING_TOOLS, DESTRUCTIVE_TOOLS, OUTSIDE_TOOLS, LOCAL_WRITING_TOOLS, MICROSOFT_TOOLS, toolAnnotations };

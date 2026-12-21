@@ -83,12 +83,29 @@ function refusal({ workspaceId, query, timespan } = {}) {
   if (typeof workspaceId !== 'string' || !WORKSPACE_ID_RE.test(workspaceId.trim())) {
     return 'workspaceId must be the workspace\'s customerId, a GUID (properties.customerId on the workspace, readable with azure_read), not its name or resource id.';
   }
+  return kqlRefusal(query, { tool: 'log_query', reads: 'Log Analytics', also: ' workspace(), app() and resource() are allowed for other workspaces.' })
+    || timespanRefusal(timespan);
+}
+
+/**
+ * The query checks every KQL tool shares (log_query here, hunting_query in
+ * src/hunting-query.js): not empty, not over QUERY_MAX, and nothing that
+ * reaches out (REACHES_OUT_RE). One function, so the two tools can never
+ * disagree about what a query may do. `tool`, `reads` and `also` only shape
+ * the sentence the model is given.
+ */
+function kqlRefusal(query, { tool, reads, also = '' }) {
   if (typeof query !== 'string' || !query.trim()) return 'query is empty.';
   if (query.length > QUERY_MAX) return `The query is ${query.length} characters; the limit is ${QUERY_MAX}. Narrow it.`;
   const out = REACHES_OUT_RE.exec(query);
   if (out) {
-    return `Refused before it was sent: the query uses ${out[1] || out[2] + '()'}, which makes the service contact an address in the query. log_query only reads Log Analytics; it never reaches out from it. workspace(), app() and resource() are allowed for other workspaces.`;
+    return `Refused before it was sent: the query uses ${out[1] || out[2] + '()'}, which makes the service contact an address in the query. ${tool} only reads ${reads}; it never reaches out from it.${also}`;
   }
+  return null;
+}
+
+/** Why a timespan cannot be sent, or null. Absent or empty is fine. */
+function timespanRefusal(timespan) {
   if (timespan !== undefined && timespan !== null && timespan !== '' && (typeof timespan !== 'string' || !TIMESPAN_RE.test(timespan))) {
     return 'timespan must be an ISO 8601 duration such as PT12H, P1D or P7D.';
   }
@@ -132,12 +149,14 @@ function formatResult(json, { maxRows } = {}) {
   for (const t of tables) {
     const cols = Array.isArray(t && t.columns) ? t.columns.map((c) => String((c && c.name) || '')) : [];
     const rows = Array.isArray(t && t.rows) ? t.rows : [];
+    // A caller that converted only the rows it shows passes the real count.
+    const total = t && Number.isInteger(t.totalRows) && t.totalRows >= rows.length ? t.totalRows : rows.length;
     if (tables.length > 1) lines.push(`[${String((t && t.name) || 'table')}]`);
     lines.push(cols.join(' | '));
     for (const r of rows.slice(0, cap)) lines.push((Array.isArray(r) ? r : []).map(cell).join(' | '));
-    lines.push(rows.length > cap
-      ? `(${rows.length} rows; the first ${cap} are shown. Narrow the query, or summarize, rather than raising maxRows.)`
-      : `(${rows.length} row${rows.length === 1 ? '' : 's'})`);
+    lines.push(total > cap
+      ? `(${total} rows; the first ${cap} are shown. Narrow the query, or summarize, rather than raising maxRows.)`
+      : `(${total} row${total === 1 ? '' : 's'})`);
   }
   // A partial error: the API returns the rows it has with an error beside them.
   if (json.error && typeof json.error === 'object') {
@@ -148,4 +167,4 @@ function formatResult(json, { maxRows } = {}) {
   return { ok: true, text };
 }
 
-module.exports = { refusal, queryPath, queryBody, formatResult, ROWS_DEFAULT, ROWS_MAX, QUERY_MAX, WORKSPACE_ID_RE, TIMESPAN_RE };
+module.exports = { refusal, kqlRefusal, timespanRefusal, queryPath, queryBody, formatResult, ROWS_DEFAULT, ROWS_MAX, QUERY_MAX, WORKSPACE_ID_RE, TIMESPAN_RE };

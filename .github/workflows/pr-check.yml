@@ -1,12 +1,19 @@
 # Checks a pull request the way `npm run release` does before it builds:
-# syntax, lint, unit tests, advisories in shipped packages, and npm registry
-# signatures. It builds nothing, publishes nothing and needs no secrets.
+# syntax, lint, unit tests, the smoke test (the app started on the runner),
+# advisories in shipped packages, and npm registry signatures. It builds nothing, publishes nothing and needs no secrets.
 #
 # Windows, because the app is Windows-only and its unit tests assume Windows
 # path rules (C:\ and UNC paths through Node's path module); on Linux they
 # would fail for reasons that are not bugs. Windows minutes count double
-# against a private repo's included minutes, so the job is kept short: no
-# Electron download, no build, and docs-only changes skip it.
+# against a private repo's included minutes, so the job is kept short: one job
+# with one install, no build, and docs-only changes skip it. The smoke test is
+# worth its minute or so here: it catches a broken window before the merge, and
+# saves running it on the operator's PC, where it opens windows while they work.
+# Secrets are scanned in their own workflow (secret-scan.yml), which no path
+# filter skips. The one
+# Markdown file a unit test reads, playbooks/DOCTRINE.md (its region
+# abbreviations, tests/unit/terraform-compositions.test.js), is named back in:
+# in a paths filter a later pattern overrides an earlier "!" one.
 #
 # Actions are pinned to full commit SHAs, so a moved tag cannot change what
 # runs here. The token is read-only, and `pull_request` (never
@@ -16,9 +23,11 @@ name: PR check
 on:
   pull_request:
     branches: [main]
-    paths-ignore:
-      - '**/*.md'
-      - 'docs/**'
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - 'playbooks/DOCTRINE.md'
   workflow_dispatch:
 
 permissions:
@@ -31,11 +40,7 @@ concurrency:
 jobs:
   check:
     runs-on: windows-latest
-    timeout-minutes: 15
-    env:
-      # The unit tests never start Electron (see CLAUDE.md), so skip its
-      # roughly 100 MB download.
-      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -58,8 +63,83 @@ jobs:
       - name: Unit tests
         run: npm test
 
+      # Since Electron 42 npm install no longer downloads Electron itself. The
+      # speech-to-text files are not fetched: the smoke test does not need them.
+      - name: Electron
+        run: npx install-electron --no
+
+      # The smoke test makes its folder under os.tmpdir(), which on Windows is
+      # %TEMP%; pointed at runner.temp so the step below can find it.
+      - name: Smoke test
+        env:
+          TEMP: ${{ runner.temp }}
+          TMP: ${{ runner.temp }}
+        run: npm run smoke
+
+      # On failure the smoke test keeps its folder (screenshots, the app's log).
+      # It starts from nothing and signs in to nothing, so it holds no client data.
+      - name: Keep the smoke test's folder
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-failure
+          path: ${{ runner.temp }}/flightdeck-smoke-*
+          retention-days: 7
+          if-no-files-found: ignore
+
       - name: Audit shipped packages
         run: npm audit --omit=dev --audit-level=high
 
+      # Tried up to four times (waiting 60 s, 120 s, then 240 s: about 7
+      # minutes in all), and only while npm's own "npm error code" line says
+      # the registry request itself failed: a FETCH_ERROR, a network error or a
+      # 5xx. Each try is bounded by npm's own fetch limits (60 s, one retry),
+      # so a registry that hangs costs about two minutes a try.
+      #
+      # The registry's attestations endpoint has answered a bare "OK" for
+      # electron-publish (FETCH_ERROR, invalid json), failing PRs #135, #139,
+      # #140, #142, #153, #156 and #157 with no signature problem. The last
+      # three outlasted every try, while the same check passed locally and on a
+      # re-run minutes later: the fault belongs to GitHub's runners, not the
+      # packages. So if the registry is still failing after the last try, this
+      # step passes with a warning annotation on the run and a line in its
+      # summary page (the check itself shows green: open the run to see it).
+      # It passes only when the output reports no invalid or missing signature
+      # and npm's registry is the public one, so neither a signature problem
+      # that came with a fetch error nor a PR that points npm at a failing
+      # registry of its own gets through. Any other failure still fails the PR
+      # at once, and npm run release (scripts/release.js) does not pass on a
+      # registry failure either: it is the hard gate.
+      #
+      # The pattern, the waits and the fetch flags are the same as
+      # scripts/release.js's, and the job's timeout leaves room for every try
+      # and every wait (tests/unit/invariants.test.js holds all of that).
+      # Output is streamed as it comes and matched line by line.
       - name: Verify registry signatures
-        run: npm audit signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $transient = '^npm (?:ERR!|error) code (?:FETCH_ERROR|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EAI_AGAIN|E5\d\d)\b'
+          $waits = @(60, 120, 240)
+          for ($try = 0; ; $try++) {
+            npm audit signatures --fetch-timeout=60000 --fetch-retries=1 2>&1 | ForEach-Object { "$_" } | Tee-Object -Variable lines
+            $code = $LASTEXITCODE
+            if ($code -eq 0) { exit 0 }
+            $registry = [regex]::IsMatch(($lines -join "`n"), $transient, 'Multiline')
+            if ($registry -and $try -lt $waits.Count) {
+              Write-Output "The registry request failed, not a signature check. Trying again in $($waits[$try]) seconds."
+              Start-Sleep -Seconds $waits[$try]
+              continue
+            }
+            # npm's report of a bad signature is a plain line ("1 package has an
+            # invalid registry signature"); its own error lines are skipped,
+            # since the bare "OK" one names the attestations URL and "invalid json".
+            $signatureProblem = [regex]::IsMatch(($lines -join "`n"), '(?im)^(?!npm (?:error|ERR!) ).*\b(invalid|missing)\b.*\b(signature|attestation)s?\b')
+            $publicRegistry = ((npm config get registry) -join '').Trim() -eq 'https://registry.npmjs.org/'
+            if ($registry -and -not $signatureProblem -and $publicRegistry) {
+              Write-Output "::warning title=Registry signatures not verified::npm's registry kept failing the request on this runner (not a signature problem), so signatures were not checked for this PR. npm run release checks them again and does not pass on this."
+              "**Registry signatures not verified** for this PR: npm's registry kept failing the request on this runner. npm run release checks them again." | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+              exit 0
+            }
+            exit $code
+          }

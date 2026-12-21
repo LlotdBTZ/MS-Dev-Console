@@ -518,7 +518,7 @@ function renderStage() {
   // Service health heads the GCC High home screen, for a tenant profile only.
   renderServiceHealth(cloud && cloud.id === 'gcchigh' && !state.profile.kind ? state.profile : null);
 
-  $('welcome-eyebrow').textContent = `${cloud.name} cloud, signed in as ${state.profile.name}`;
+  $('welcome-eyebrow').textContent = `${cloudPhrase(cloud.id)}, signed in as ${state.profile.name}`;
   $('welcome-title').textContent = 'Choose a portal';
   $('welcome-sub').textContent =
     'Pick a category above, or a tile below. You sign in once per profile; every portal in this cloud then opens without signing in again, and the session persists across restarts.';
@@ -1855,6 +1855,31 @@ async function sweepMailboxSignIns() {
 function cloudLabel(id) {
   return (state.clouds.find((c) => c.id === id) || {}).name || id;
 }
+
+// A cloud's name as a phrase: "GCC High cloud", but "Google Cloud" rather
+// than "Google Cloud cloud".
+function cloudPhrase(id) {
+  const name = cloudLabel(id);
+  return /\bcloud$/i.test(name) ? name : name + ' cloud';
+}
+
+// Whose cloud it is: 'microsoft', 'aws' or 'gcp', from the catalog main sends
+// (src/portals.js CLOUDS). An id the catalog does not list reads as Microsoft,
+// which is what every Microsoft control already assumes of it.
+function cloudProvider(id) {
+  const c = state && Array.isArray(state.clouds) ? state.clouds.find((x) => x.id === id) : null;
+  return (c && c.provider) || 'microsoft';
+}
+
+// What the profile dialog's tenant field holds in each provider's cloud. Only
+// a Microsoft profile's value is a tenant name that main resolves for
+// SharePoint; the others are free text shown on the profile and told to the
+// assistant.
+const TENANT_FIELD = {
+  microsoft: { label: 'Tenant name', hint: 'optional; the part before .onmicrosoft.com or .us. Needed for SharePoint admin.', placeholder: 'contoso' },
+  aws: { label: 'Account name', hint: 'optional; a name for the account, shown on the profile and to the assistant. The sign-in settings are below.', placeholder: 'contoso-prod' },
+  gcp: { label: 'Organization name', hint: 'optional; a name for the client\'s Google Cloud, shown on the profile and to the assistant. The project and sign-in are below.', placeholder: 'Contoso' },
+};
 
 // Switches whose request is still out, as 'kind:mailboxId' -> the value asked
 // for. Held outside the rows because every state push rebuilds the list: a
@@ -4538,18 +4563,143 @@ function openProfilePopover() {
   (cur || $('pp-arrange')).focus();
 }
 
-// The Microsoft sign-in block in the profile popover, for the profile on screen.
-// A kinded workspace - the Dashboard, Mailboxes, a Center - holds no Microsoft
-// sign-in of its own, so it is told so rather than offered two dead buttons.
+// What an AWS profile's sign-in looks like in the profile menu, from
+// state.profile.aws.signIn (main's AwsSso.status). The operator's last action
+// error, if any, is kept per profile in awsSignInError until the next action.
+const awsSignInError = new Map();
+const AWS_STATE_TEXT = {
+  'not-configured': 'Not set up: add the access portal start URL, region, account ID and role name in Edit profile.',
+  'signed-out': 'Not signed in to AWS.',
+  'signing-in': 'Signing in: approve the request in the AWS window.',
+  expired: 'The AWS sign-in has expired. Sign in again.',
+};
+// main works the state out when it pushes, and nothing pushes when a token
+// runs out, so a signed-in state past its expiry (less main's five-minute
+// margin, src/aws-sso.js) is read here as expired.
+const AWS_EXPIRY_MARGIN_MS = 5 * 60 * 1000;
+function renderAwsSignIn(p, line, sw, out) {
+  let st = (p.aws && p.aws.signIn) || { state: 'signed-out' };
+  if (st.state === 'signed-in' && st.expiresAt && Date.now() >= st.expiresAt - AWS_EXPIRY_MARGIN_MS) st = { state: 'expired', expiresAt: st.expiresAt };
+  const until = st.expiresAt ? new Date(st.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+  const text = st.state === 'signed-in'
+    ? 'Signed in to AWS as ' + (p.aws.roleName || 'the role') + ' in ' + (p.aws.accountId || 'the account') + (until ? ', until ' + until : '') + '.'
+    : AWS_STATE_TEXT[st.state] || AWS_STATE_TEXT['signed-out'];
+  const err = awsSignInError.get(p.id);
+  line.className = 'pp-signin' + (err || st.state === 'expired' ? ' attn' : '');
+  line.textContent = (err ? err + ' ' : '') + text;
+  sw.textContent = st.state === 'signed-in' ? 'Sign in to AWS again' : 'Sign in to AWS';
+  out.textContent = 'Sign out of AWS';
+  sw.title = 'Opens AWS\'s sign-in page in this profile\'s own browser session. Approve the request there.';
+  out.title = 'Ends this profile\'s AWS sign-in at AWS and forgets its token.';
+  sw.disabled = st.state === 'signing-in' || st.state === 'not-configured';
+  out.disabled = st.state === 'signing-in' || st.state === 'not-configured' || st.state === 'signed-out';
+}
+
+// A Google Cloud profile's sign-in in the profile menu, from
+// state.profile.gcp.signIn (main's GcloudSignIn.status).
+const gcpSignInError = new Map();
+const GCP_STATE_TEXT = {
+  'not-configured': 'Not set up: add the project ID in Edit profile.',
+  'not-installed': 'The Google Cloud CLI is not installed on this PC. Install it from cloud.google.com/sdk to sign in.',
+  'signed-out': 'Not signed in to Google Cloud.',
+  'signing-in': 'Signing in: finish in the Google window.',
+  'signing-out': 'Signing out of Google Cloud...',
+};
+function renderGcpSignIn(p, line, sw, out) {
+  const st = (p.gcp && p.gcp.signIn) || { state: 'signed-out' };
+  const text = st.state === 'signed-in'
+    ? 'Signed in to Google Cloud as ' + (st.account || 'an account') + ', project ' + (p.gcp.project || '(none)') + '.'
+    : GCP_STATE_TEXT[st.state] || GCP_STATE_TEXT['signed-out'];
+  const err = gcpSignInError.get(p.id);
+  line.className = 'pp-signin' + (err || st.state === 'not-installed' ? ' attn' : '');
+  line.textContent = (err ? err + ' ' : '') + text;
+  sw.textContent = st.state === 'signed-in' ? 'Sign in to Google Cloud again' : 'Sign in to Google Cloud';
+  out.textContent = 'Sign out of Google Cloud';
+  sw.title = 'Opens Google\'s sign-in page in this profile\'s own browser session, through the Google Cloud CLI.';
+  out.title = 'Revokes this profile\'s Google Cloud sign-in and removes it from this PC.';
+  // A held sign-in can always be signed out; a new one needs a project and
+  // the CLI (status reports what stands in the way as blocked).
+  sw.disabled = st.state === 'signing-in' || st.state === 'signing-out' || st.state === 'not-configured' || st.state === 'not-installed' || !!st.blocked;
+  out.disabled = st.state !== 'signed-in';
+}
+
+async function gcpAction(profileId, kind) {
+  gcpSignInError.delete(profileId);
+  let r;
+  try {
+    r = kind === 'signin' ? await window.cockpit.gcpSignIn(profileId) : await window.cockpit.gcpSignOut(profileId);
+  } catch {
+    r = { ok: false, error: 'The Google Cloud sign-in could not be started.' };
+  }
+  if (r && !r.ok && r.error) gcpSignInError.set(profileId, r.error);
+  renderProfileSignIn();
+}
+
+// The two AWS buttons. The answer's error is shown until the next action; the
+// state itself arrives with main's push.
+async function awsAction(profileId, kind) {
+  awsSignInError.delete(profileId);
+  let r;
+  try {
+    r = kind === 'signin' ? await window.cockpit.awsSignIn(profileId) : await window.cockpit.awsSignOut(profileId);
+  } catch {
+    r = { ok: false, error: 'The AWS sign-in could not be started.' };
+  }
+  if (r && !r.ok && r.error) awsSignInError.set(profileId, r.error);
+  else if (r && r.ok && r.persisted === false) awsSignInError.set(profileId, 'Signed in, but Windows could not encrypt the token, so it will not be kept after a restart.');
+  renderProfileSignIn();
+}
+
+// Whose sign-in the profile on screen holds, for the profile menu: 'aws' for
+// an AWS tenant profile, otherwise its provider. One answer for the labels and
+// the buttons' actions, so a button worded for AWS never runs the Microsoft
+// switch, or the reverse.
+function profileSignInProvider(p) {
+  if (!p || p.kind) return 'microsoft';
+  return cloudProvider(p.cloud || state.activeCloud);
+}
+
+// The sign-in block in the profile popover, for the profile on screen: a
+// Microsoft profile's Microsoft sign-in, an AWS profile's Identity Center
+// sign-in, a Google Cloud profile's gcloud sign-in, and for a kinded workspace
+// (the Dashboard, Mailboxes, a Center) a line saying there is none, rather
+// than two dead buttons. The heading and button labels are set first, for every
+// kind, so none is left over from the profile shown before.
 function renderProfileSignIn() {
   const line = $('pp-signin');
   const sw = $('pp-switch');
   const out = $('pp-signout');
   if (!line || !sw || !out || !state || !state.profile) return;
   const p = state.profile;
+  const provider = profileSignInProvider(p);
+  const head = $('pp-signin-head');
+  if (head) head.textContent = provider === 'aws' ? 'AWS sign-in' : provider === 'gcp' ? 'Google Cloud sign-in' : 'Microsoft sign-in';
+  sw.textContent = 'Switch Microsoft account';
+  out.textContent = 'Sign out of Microsoft';
   if (p.kind) {
     line.className = 'pp-signin';
     line.textContent = 'This workspace holds no Microsoft sign-in of its own. Its connections are the mailboxes on the Mailboxes page.';
+    sw.disabled = true;
+    out.disabled = true;
+    return;
+  }
+  // An AWS profile signs in to IAM Identity Center instead (src/aws-sso.js):
+  // the same two buttons, worded for AWS, and where its sign-in stands.
+  if (provider === 'aws') {
+    renderAwsSignIn(p, line, sw, out);
+    return;
+  }
+  // A Google Cloud profile signs in through gcloud (src/gcloud-signin.js).
+  if (provider === 'gcp') {
+    renderGcpSignIn(p, line, sw, out);
+    return;
+  }
+  // Any other provider has no Microsoft sign-in at all (main's token broker
+  // refuses one), so it is told so, as a workspace is, rather than offered two
+  // buttons that can only fail.
+  if (provider !== 'microsoft') {
+    line.className = 'pp-signin';
+    line.textContent = 'This ' + cloudLabel(p.cloud || state.activeCloud) + ' profile holds no Microsoft sign-in. Sign in to the console in its portal tabs; the session is kept for this profile.';
     sw.disabled = true;
     out.disabled = true;
     return;
@@ -4602,7 +4752,29 @@ function openModal(ctx) {
   const isEdit = ctx.mode === 'edit';
   const p = state.profile;
 
-  $('modal-eyebrow').textContent = state.clouds.find((c) => c.id === state.activeCloud).name + ' cloud';
+  $('modal-eyebrow').textContent = cloudPhrase(state.activeCloud);
+  // A new profile is made in the cloud on screen, and an edited one is the
+  // profile on screen, so the active cloud's provider decides both.
+  const provider = cloudProvider(state.activeCloud);
+  const tf = TENANT_FIELD[provider] || TENANT_FIELD.microsoft;
+  $('f-tenant-label').textContent = tf.label;
+  $('f-tenant-hint').textContent = tf.hint;
+  $('f-tenant').placeholder = tf.placeholder;
+  $('f-signin-group').hidden = provider !== 'microsoft';
+  // The AWS sign-in settings: an AWS profile's, seeded from the profile on
+  // screen when it is the one being edited. Not in Tenant name needed, which
+  // asks for one field only.
+  const awsOn = provider === 'aws' && !isTenant && !(isEdit && p.kind);
+  $('f-aws-group').hidden = !awsOn;
+  const aws = isEdit && p.aws ? p.aws : {};
+  $('f-aws-start').value = awsOn ? aws.startUrl || '' : '';
+  $('f-aws-region').value = awsOn ? aws.region || '' : '';
+  $('f-aws-account').value = awsOn ? aws.accountId || '' : '';
+  $('f-aws-role').value = awsOn ? aws.roleName || '' : '';
+  // The Google Cloud project, the same way.
+  const gcpOn = provider === 'gcp' && !isTenant && !(isEdit && p.kind);
+  $('f-gcp-group').hidden = !gcpOn;
+  $('f-gcp-project').value = gcpOn && isEdit && p.gcp ? p.gcp.project || '' : '';
   $('modal-title').textContent = isTenant ? 'Tenant name needed' : isEdit ? 'Edit profile' : 'New profile';
   $('fld-name').hidden = isTenant;
 
@@ -4692,6 +4864,14 @@ function saveModal(removePassword) {
       accountingClientId: $('f-accounting-client').value,
       accountingEngagementId: $('f-accounting-engagement').value,
     }),
+    // Sent only while on screen, so a save that hid them leaves them alone.
+    ...($('f-aws-group').hidden ? {} : {
+      awsStartUrl: $('f-aws-start').value,
+      awsSsoRegion: $('f-aws-region').value,
+      awsAccountId: $('f-aws-account').value,
+      awsRoleName: $('f-aws-role').value,
+    }),
+    ...($('f-gcp-group').hidden ? {} : { gcpProject: $('f-gcp-project').value }),
     username: $('f-user').value,
     autofill: $('f-autofill').checked,
     // Only while the box is on screen, as the time keeping fields are, so a
@@ -4718,8 +4898,22 @@ $('pp-edit').addEventListener('click', () => { closeProfilePopover(); openModal(
 $('pp-delete').addEventListener('click', () => { closeProfilePopover(); window.cockpit.deleteProfile(state.profile.id); });
 // The popover stays open for these two: the line above them is what the operator
 // is watching, and a Microsoft window can sit open for minutes.
-$('pp-switch').addEventListener('click', () => signInAction(state.profile.id, 'switch', renderProfileSignIn));
-$('pp-signout').addEventListener('click', () => signInAction(state.profile.id, 'signout', renderProfileSignIn));
+// On an AWS profile the same two buttons sign in to and out of AWS instead.
+// On a Google Cloud profile, to and out of Google Cloud through gcloud. One
+// provider answer for the labels and the actions (profileSignInProvider).
+const signInProviderOnScreen = () => (state && state.profile ? profileSignInProvider(state.profile) : 'microsoft');
+$('pp-switch').addEventListener('click', () => {
+  const pv = signInProviderOnScreen();
+  if (pv === 'aws') return awsAction(state.profile.id, 'signin');
+  if (pv === 'gcp') return gcpAction(state.profile.id, 'signin');
+  return signInAction(state.profile.id, 'switch', renderProfileSignIn);
+});
+$('pp-signout').addEventListener('click', () => {
+  const pv = signInProviderOnScreen();
+  if (pv === 'aws') return awsAction(state.profile.id, 'signout');
+  if (pv === 'gcp') return gcpAction(state.profile.id, 'signout');
+  return signInAction(state.profile.id, 'signout', renderProfileSignIn);
+});
 
 $('nav-back').addEventListener('click', () => window.cockpit.nav('back'));
 $('nav-fwd').addEventListener('click', () => window.cockpit.nav('forward'));
@@ -4898,6 +5092,7 @@ function toggleFiles() {
   $('files-toggle').classList.toggle('on', filesOpen);
   window.cockpit.filesPanel(filesOpen);
   if (filesOpen) loadFilesPanel();
+  else { closeFileMenu(); closeNameForm(); }
 }
 
 function fmtSize(n) {
@@ -4925,7 +5120,13 @@ function addTreeEntry(parent, entry, depth) {
   name.className = 'tree-name';
   name.textContent = entry.name;
   row.append(chev, icon, name);
-  row.addEventListener('contextmenu', (e) => { e.preventDefault(); window.cockpit.fsReveal(entry.path); });
+  // A folder's right-click shows it in Explorer, as it always has. A file's
+  // offers that and naming it for the assistant (src/project-files.js).
+  row.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    if (entry.isDir) window.cockpit.fsReveal(entry.path);
+    else showFileMenu(entry, e.clientX, e.clientY);
+  });
   parent.appendChild(row);
 
   if (entry.isDir) {
@@ -4992,6 +5193,9 @@ function addTreeEntry(parent, entry, depth) {
 
 async function loadFilesPanel() {
   if (state) { $('files-scope').textContent = state.profile.name; filesProfile = state.profile.id; }
+  closeFileMenu();
+  closeNameForm();
+  renderNamedFiles();
   const tree = $('file-tree');
   tree.textContent = '';
   const roots = await window.cockpit.fsRoots();
@@ -5005,6 +5209,159 @@ async function loadFilesPanel() {
   for (const r of roots) {
     const row = addTreeEntry(tree, { name: r.name, path: r.path, isDir: true }, 0);
     row.click(); // auto-expand each root one level
+  }
+}
+
+// ---- named project files (src/project-files.js) ----
+// The operator's short names for the files the assistant should know by name
+// ("tracker"). Naming opens nothing new: main accepts only a file inside the
+// profile's workspace or added folders, which the assistant can already read.
+
+// A file row's right-click menu: show it in Explorer, or name it.
+function showFileMenu(entry, x, y) {
+  closeFileMenu();
+  const menu = document.createElement('div');
+  menu.id = 'file-menu';
+  menu.className = 'file-menu';
+  menu.setAttribute('role', 'menu');
+  const item = (text, act) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.textContent = text;
+    b.addEventListener('click', () => { closeFileMenu(); act(); });
+    menu.appendChild(b);
+    return b;
+  };
+  item('Show in Explorer', () => window.cockpit.fsReveal(entry.path));
+  item('Name for the assistant...', () => openNameForm(entry));
+  document.body.appendChild(menu);
+  const r = menu.getBoundingClientRect();
+  // Kept inside the Files panel: the portal view is drawn over the page to
+  // its right, and would hide whatever part of the menu spilled onto it.
+  const right = Math.min(window.innerWidth, $('files').getBoundingClientRect().right);
+  menu.style.left = Math.max(0, Math.min(x, right - r.width - 4)) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - r.height - 4) + 'px';
+  menu.querySelector('button').focus();
+  setTimeout(() => {
+    document.addEventListener('mousedown', fileMenuOutside, true);
+    document.addEventListener('keydown', fileMenuKey, true);
+  }, 0);
+}
+function fileMenuOutside(e) { if (!e.target.closest('#file-menu')) closeFileMenu(); }
+function fileMenuKey(e) { if (e.key === 'Escape') closeFileMenu(); }
+function closeFileMenu() {
+  const m = document.getElementById('file-menu');
+  if (m) m.remove();
+  document.removeEventListener('mousedown', fileMenuOutside, true);
+  document.removeEventListener('keydown', fileMenuKey, true);
+}
+
+// The naming form, above the tree. `current` is the entry already naming this
+// file, if any, so naming it again renames it.
+async function openNameForm(entry) {
+  // The profile whose file was clicked. A switch while the list loads drops
+  // the form, and main refuses a save once another profile is on screen.
+  const forProfile = filesProfile;
+  const named = (await window.cockpit.projectFiles()) || [];
+  if (forProfile !== filesProfile || !filesOpen) return;
+  const current = named.find((f) => f.path.toLowerCase() === entry.path.toLowerCase());
+  const form = $('name-file-form');
+  form.textContent = '';
+  const title = document.createElement('div');
+  title.className = 'nf-title';
+  title.textContent = 'Name ' + entry.name + ' for the assistant';
+  const name = document.createElement('input');
+  name.type = 'text';
+  name.maxLength = 40;
+  name.placeholder = 'Name, e.g. tracker';
+  name.value = current ? current.name : '';
+  name.setAttribute('aria-label', 'Name');
+  const note = document.createElement('input');
+  note.type = 'text';
+  note.maxLength = 200;
+  note.placeholder = 'Note (optional), e.g. CMMC hardening tracker';
+  note.value = current ? current.note : '';
+  note.setAttribute('aria-label', 'Note');
+  const err = document.createElement('div');
+  err.className = 'nf-error';
+  const save = document.createElement('button');
+  save.type = 'button';
+  save.className = 'nf-save';
+  save.textContent = 'Save';
+  const cancel = document.createElement('button');
+  cancel.type = 'button';
+  cancel.textContent = 'Cancel';
+  const buttons = document.createElement('div');
+  buttons.className = 'nf-buttons';
+  buttons.append(save, cancel);
+  const submit = async () => {
+    save.disabled = true;
+    const res = await window.cockpit.projectFilesAdd({ path: entry.path, name: name.value, note: note.value, profileId: forProfile });
+    save.disabled = false;
+    if (!res || res.error) { err.textContent = (res && res.error) || 'The file was not named.'; return; }
+    closeNameForm();
+    renderNamedFiles();
+  };
+  save.addEventListener('click', submit);
+  cancel.addEventListener('click', closeNameForm);
+  for (const input of [name, note]) {
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); submit(); }
+      if (e.key === 'Escape') { e.preventDefault(); closeNameForm(); }
+    });
+  }
+  form.append(title, name, note, err, buttons);
+  form.hidden = false;
+  name.focus();
+}
+function closeNameForm() {
+  const form = $('name-file-form');
+  form.hidden = true;
+  form.textContent = '';
+}
+
+// The named files, above the tree: click one to open it, x to forget the name.
+async function renderNamedFiles() {
+  const box = $('named-files');
+  const named = (await window.cockpit.projectFiles()) || [];
+  box.textContent = '';
+  box.hidden = !named.length;
+  if (!named.length) return;
+  const head = document.createElement('div');
+  head.className = 'nf-head';
+  head.textContent = 'Named for the assistant';
+  box.appendChild(head);
+  for (const f of named) {
+    const row = document.createElement('div');
+    row.className = 'nf-row' + (f.available ? '' : ' gone');
+    const open = document.createElement('button');
+    open.type = 'button';
+    open.className = 'nf-open';
+    open.title = f.path + (f.available ? '' : ' - not reachable: the file or its folder is gone from this profile');
+    const nm = document.createElement('span');
+    nm.className = 'nf-name';
+    nm.textContent = f.name;
+    const sub = document.createElement('span');
+    sub.className = 'nf-sub';
+    sub.textContent = f.available ? (f.note || baseName(f.path)) : 'not reachable';
+    open.append(nm, sub);
+    open.disabled = !f.available;
+    open.addEventListener('click', () => openViewer(f.path, baseName(f.path)));
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'nf-x';
+    x.textContent = '\u00D7';
+    x.title = 'Forget this name (the file is not touched)';
+    x.setAttribute('aria-label', 'Forget the name ' + f.name);
+    x.addEventListener('click', async () => {
+      x.disabled = true;
+      const res = await window.cockpit.projectFilesRemove(f.path);
+      if (res && res.error) { x.disabled = false; return; }
+      renderNamedFiles();
+    });
+    row.append(open, x);
+    box.appendChild(row);
   }
 }
 

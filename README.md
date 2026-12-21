@@ -1,6 +1,6 @@
 # Flightdeck
 
-A windowed desktop workspace for Microsoft admin portals across Commercial and GCC High clouds, with an embedded AI assistant per profile. It hosts every admin portal in one window, signs you in once per profile, keeps each customer tenant fully isolated, and puts a Claude Code assistant next to every tenant that can act through Microsoft Graph, Azure Resource Manager, and Exchange PowerShell with your approval.
+A windowed desktop workspace for Microsoft admin portals across Commercial and GCC High clouds, plus AWS and Google Cloud consoles, with an embedded AI assistant per profile. It hosts every admin portal in one window, signs you in once per profile, keeps each customer tenant fully isolated, and puts an assistant (Claude, OpenAI Codex, or a model of your choice) next to every tenant that can act through Microsoft Graph, Azure Resource Manager, and Exchange PowerShell with your approval.
 
 This is a fork, shown in the app as **Microsoft Dev Console**, maintained by Joseph Muell. This public copy has the app's source; the maintainer's playbook library is not included, and the `playbooks` folder holds only a few format examples (see playbooks/README.md). The app is not made or endorsed by Microsoft.
 
@@ -23,7 +23,7 @@ flowchart LR
         end
         Popout["Popped-out assistant<br/>(optional window)"]
         Main["Main process<br/>sign-in broker, vault, settings"]
-        Agent["Profile assistant<br/>Claude Agent SDK + bundled Claude CLI"]
+        Agent["Profile assistant<br/>Claude, Codex or Custom API engine"]
         Gate{"Approval gate"}
         Tools["Flightdeck tools<br/>Graph, ARM, Exchange PowerShell,<br/>portal automation, tickets, tasks"]
     end
@@ -33,6 +33,10 @@ flowchart LR
         ARM["Azure Resource Manager"]
         EXO["Exchange Online"]
         Learn["Microsoft Learn docs"]
+    end
+
+    subgraph Other["AWS or Google Cloud"]
+        Reads["Posture reads<br/>(read-only, own account or project)"]
     end
 
     subgraph Disk["Your PC"]
@@ -51,6 +55,7 @@ flowchart LR
     Tools --> ARM
     Tools --> EXO
     Agent --> Learn
+    Tools --> Reads
     Main --- Data
     Tools --- Docs
 ```
@@ -60,6 +65,7 @@ flowchart LR
 - All Microsoft admin portals in one app: Azure, Entra, Intune, Defender, Exchange, Purview, Teams, Power Platform, and more, grouped by category, for Commercial and GCC High.
 - One sign-in per profile: sign in once in a profile and every portal in that cloud opens without signing in again. The session persists across restarts.
 - Named, isolated profiles per customer tenant: cookies, cache, and sign-in are siloed so tenants never touch each other.
+- AWS and Google Cloud sit beside Commercial and GCC High. An AWS profile opens the Management Console, IAM, Identity Center, Security Hub, GuardDuty, CloudTrail, CloudWatch, Organizations and Billing, and signs in to IAM Identity Center from the profile menu. A Google Cloud profile opens the console, IAM, the Admin console, Security Command Center, Logs and Billing, and signs in through the Google Cloud CLI. Each sign-in is kept for that profile only. (Not yet tried against a real AWS account or Google Cloud project.)
 - Multiple instances of the same portal in per-instance tabs, with quick-switch chips.
 - Tenant-specific portals resolve themselves. The SharePoint admin center host comes from the tenant's initial onmicrosoft domain, looked up from the directory and cached, because it is usually nothing like the vanity domain.
 - A credential vault, encrypted with your Windows account key (DPAPI) and kept separate from the browser session, with autofill into Microsoft sign-in pages only.
@@ -67,12 +73,18 @@ flowchart LR
 
 ## The AI assistant
 
-Every profile has its own embedded Claude Code assistant that acts as the signed-in administrator for that tenant.
+Every profile has its own embedded assistant that acts as the signed-in administrator for that tenant.
 
-- Tools bound to your session: Microsoft Graph (read and write), Azure Resource Manager (read and write), live portal automation (screenshot, snapshot, navigate, click, type), and Exchange Online PowerShell and in-session Graph PowerShell for settings that live only there.
+- Three engines, chosen per profile: Claude (the bundled Claude CLI, with your Claude sign-in), OpenAI Codex (bundled, so work can carry on when Claude's usage limits are reached), or a Custom API connection to an OpenAI-compatible endpoint over https, or a local model server such as Ollama on this PC. Every engine gets the same tools through the same approval gate, and a conversation can be handed to another engine with its context.
+
+- Tools bound to your session: Microsoft Graph (read and write), Azure Resource Manager (read and write), live portal automation (screenshot, snapshot, navigate, click, type, including inside Azure blade frames), and Exchange Online PowerShell and in-session Graph PowerShell for settings that live only there.
+- Read tools that save driving the portal: KQL against a Log Analytics workspace (Sentinel included), Defender advanced hunting (Commercial and GCC High), and a PIM role's activation and assignment rules in one read. On AWS and Google Cloud profiles the assistant reads configuration and security state from a fixed list, only in the profile's own account or project, and changes nothing there.
 - Three modes, and the assistant is told which one is in force: read-only, approve (every change raises a card), and auto-run. In auto-run it can still stop and ask: an explicit approval request is gated in every mode, so when the assistant asks, it genuinely waits for your answer.
 - Attach anything to a message: paste a screenshot straight into the composer, or attach a file from anywhere on disk. Attachments are copied into the profile workspace, so they stay readable, reusable, and inside the security boundary.
 - Pop the assistant out into its own window when a quarter of the screen is too narrow for a long answer, and dock it back when you are done.
+- Find in a conversation with Ctrl+F, and search past conversations from the Past conversations list. Search only reads the profile, engine and account on screen, never another tenant's conversations.
+- Push-to-talk voice for dictation and portal jumps, transcribed on this PC by a bundled whisper.cpp engine: audio and transcripts never leave the machine.
+- Pick up a Claude conversation on your phone: a Phone switch links it to the Claude mobile app (with a claude.ai Pro or Max sign-in). Approval cards show on the phone too, and the profile's mode and every rule still apply. While it is on, the conversation is stored in your claude.ai account; background runs never go to the phone.
 - Messages you send while it is working are queued in order and fire as soon as the turn finishes; nothing is dropped.
 - Conversation history per profile: start a fresh conversation without losing the old one, and reopen any past conversation from the archive, resuming it where the session allows.
 - Session context meter and one-click Compact to summarize and shrink a long conversation, plus per-message timestamps and a live thinking indicator.
@@ -184,13 +196,19 @@ flowchart LR
 - File access is confined to the profile's roots. Opening, reading, and attaching all enforce it, and attachments are copied inside rather than read in place.
 - Interactive and device-code sign-ins are refused inside the shell: they cannot complete there, and every credential path goes through the app's own broker.
 - Profiles, tenants, mailbox connections, playbooks, and window state are stored on your PC: settings under `%APPDATA%\Flightdeck Dev`, and playbooks, tickets and workspaces under `Documents\Microsoft Dev Console` (with OneDrive, in your OneDrive Documents folder).
-- Saved passwords and connection tokens are encrypted with your Windows account key (DPAPI).
+- Saved passwords and connection tokens are encrypted with your Windows account key (DPAPI), and so are the portal sign-in cookies on disk.
 - Assistant changes are recorded in the profile's audit log.
+- The installed app is locked down at build time: it cannot be started as plain Node, have code injected through `NODE_OPTIONS`, or have a debugger attached (`--inspect`), it refuses to start with Chromium's remote debugging switches, and it refuses an `app.asar` that has been edited.
+- Every window and view is sandboxed and context-isolated, without Node, and a unit test holds that.
+
+SECURITY.md is the threat model: what is protected, from whom, the controls at each boundary, and the known gaps, including the ones accepted by decision.
 
 ## Requirements
 
 - Windows 10 or Windows 11, 64-bit.
-- For the AI assistant only: a Claude subscription. The assistant runs on the bundled Claude CLI using your own Claude sign-in; sign in once from inside the app. The portals and the vault work without it.
+- For the AI assistant only, one of: a Claude subscription (the bundled Claude CLI, signed in once from inside the app), an OpenAI account for Codex, or a Custom API endpoint. The portals and the vault work without any of them. The phone link needs a claude.ai Pro or Max sign-in.
+- For Google Cloud profiles: the Google Cloud CLI (gcloud) installed on this PC.
+- For updates and the speech-to-text files: the GitHub CLI (`gh`) signed in as the account that owns this repository.
 - To run a playbook's Terraform composition: Terraform 1.9 or newer on your PATH. Everything else works without it.
 - Appropriate Microsoft admin roles in the tenants you manage. Flightdeck acts as the signed-in administrator; it never elevates your access.
 
@@ -198,11 +216,13 @@ flowchart LR
 
 This public copy publishes no releases. Build an installer from source:
 
-1. Follow Build from source below, then run `npm run dist`.
+1. Follow Build from source below (including the speech-to-text files), then run `npm run dist`.
 2. Run the installer it writes to `dist` (`Microsoft-Dev-Console-Setup-<version>.exe`). It installs per-user (no admin rights needed) and adds Start menu and desktop shortcuts.
 3. Launch it, create a profile for a tenant, and open a portal.
 
-Builds are not code-signed, so Windows SmartScreen may warn that the publisher is unrecognized; choose More info then Run anyway. The fork installs as Microsoft Dev Console, with its own data folder (`%APPDATA%\Flightdeck Dev`), so it runs beside an installed upstream Flightdeck without sharing profiles or sign-ins.
+Builds are unsigned by decision (docs/DECISIONS.md, The installer stays unsigned), so Windows SmartScreen may warn that the publisher is unrecognized on first install; choose More info then Run anyway. The fork installs as Microsoft Dev Console, with its own data folder (`%APPDATA%\Flightdeck Dev`), so it runs beside an installed upstream Flightdeck without sharing profiles or sign-ins.
+
+Going back to an older version is not supported once a build with encrypted cookies (after 3.7.42) is installed: a build without that encryption cannot read them, so every profile would be signed out.
 
 ## Updates
 
@@ -225,23 +245,56 @@ sequenceDiagram
     App-->>Chip: Offer "Restart to update"
 ```
 
-To publish a release, raise the version in `package.json`, add its section at the top of `CHANGELOG.md`, merge to `main`, and run `npm run release` (or `npm run release -- --dry-run` first). See scripts/release.js.
+### Publishing a release
+
+Releases are built on GitHub's machines by the Release workflow (`.github/workflows/release.yml`), started by hand, and published only when asked. Nothing is published unless real agent turns passed on that exact commit.
+
+```mermaid
+flowchart TD
+    Bump["Raise the version in package.json,<br/>add its CHANGELOG.md section,<br/>merge to main"] --> Signed["Run npm run smoke:release<br/>on that commit (TEST tenant)"]
+    Signed --> Status["It posts a smoke:signed-in<br/>commit status on GitHub"]
+    Status --> Check["Release workflow, Publish unticked:<br/>check and build only"]
+    Check --> Pub["Release workflow, Publish ticked"]
+    Pub --> Build["Build job (read-only token):<br/>speech-to-text files checked against pins,<br/>smoke test, lint, unit tests, audits,<br/>registry signatures, signed-in status, build"]
+    Build --> Publish["Publish job (the only write token):<br/>creates the release at that commit"]
+    Publish --> Installed["Installed copies update<br/>at their next hourly check"]
+```
+
+```
+gh workflow run release.yml --ref main                  # check and build only, publishes nothing
+gh workflow run release.yml --ref main -f publish=true  # and publish
+```
+
+`npm run smoke:release` starts the dev copy, runs real agent turns against your signed-in test tenant and quits again. It runs on your PC, because the sign-ins are there, and leaves its result as a commit status that the release requires; there is no override. It asks which profile is the test tenant once. `npm run release` (scripts/release.js) runs the same gates locally and is the fallback when GitHub Actions is unavailable.
 
 ## Build from source
 
-This repository is a fork whose source was extracted from the installed 3.6.0 app. The upstream test suite, release script and Terraform validation script were not recoverable; the fork has its own smaller tests. Requires Node.js 22+.
+This repository is a fork whose source was extracted from the installed 3.6.0 app. The upstream test suite, release script and Terraform validation script were not recoverable; the fork has its own tests. Requires Node.js 22+ (CI uses 26) and, for the speech-to-text files, the GitHub CLI signed in as the repo's owner.
 
 ```
 npm install
-npm start                 # run from source (data kept in %APPDATA%\Flightdeck-Dev)
-npm run check             # syntax-check every file under src/ and tests/
-npm test                  # unit tests (Node's built-in runner)
-npm run smoke             # launch the app against a throwaway folder and drive it
-npm run pack              # unpacked "Flightdeck Dev" build in dist\win-unpacked
-npm run dist              # NSIS installer in dist\
+npx install-electron --no       # the Electron binary (npm install no longer fetches it)
+node scripts/vendor.js fetch    # speech-to-text files, checked against the app's pins
+npm start                       # run from source (data kept in %APPDATA%\Flightdeck-Dev)
+npm run check                   # syntax-check every file under src/ and tests/
+npm run lint                    # ESLint, correctness rules only
+npm test                        # unit tests (Node's built-in runner)
+npm run smoke                   # launch the app against a throwaway folder and drive it
+npm run smoke:signed-in         # real agent turns on a running, signed-in TEST tenant
+npm run smoke:release           # the same for a release: starts the app, tests, records, quits
+npm run pack                    # unpacked build in dist\win-unpacked
+npm run dist                    # NSIS installer in dist\
 ```
 
 DEVELOPMENT.md has the full setup, the VS Code debug configurations, and how the dev copy is kept apart from an installed Flightdeck.
+
+## How changes ship
+
+- Every change is made on its own branch and merged to `main` through a pull request, after a code review.
+- Each pull request runs the PR check on Windows: syntax, lint, unit tests, an advisory audit of the packages that ship, and npm registry signatures. Docs-only changes skip it.
+- Dependencies are pinned to exact versions. Dependabot opens weekly, grouped update PRs (and reports new advisories), each waiting 7 days after a release before it is proposed. Agent SDK minors and every major come on their own.
+- Every GitHub Action is pinned to a commit, workflows run with read-only tokens, and gitleaks hooks on the maintainer's machine block secrets before a commit or push.
+- Releases are built in CI and gated as described in Publishing a release. Design decisions and their reasons are logged in docs/DECISIONS.md; the backlog is kept in the private fork.
 
 ## License
 

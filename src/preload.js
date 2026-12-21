@@ -38,6 +38,12 @@ contextBridge.exposeInMainWorld('cockpit', {
   signInStatus: (id) => ipcRenderer.invoke('signin-status', id),
   signInSignOut: (id) => ipcRenderer.invoke('signin-signout', id),
   signInSwitch: (id) => ipcRenderer.invoke('signin-switch', id),
+  // AWS Identity Center sign-in for an AWS profile (main window only, in main).
+  awsSignIn: (id) => ipcRenderer.invoke('aws-signin', id),
+  awsSignOut: (id) => ipcRenderer.invoke('aws-signout', id),
+  // Google Cloud sign-in for a Google Cloud profile (main window only, in main).
+  gcpSignIn: (id) => ipcRenderer.invoke('gcp-signin', id),
+  gcpSignOut: (id) => ipcRenderer.invoke('gcp-signout', id),
   // The profile menu's arrangement, sent whole: { order: [profileId, ...],
   // hidden: { [profileId]: true or false } }. One record for the whole app, not
   // per profile. main checks every id and flag, answers the main window only,
@@ -170,6 +176,9 @@ contextBridge.exposeInMainWorld('cockpit', {
     version: notes && notes.version,
   }),
   assistantPanel: (open) => ipcRenderer.send('assistant-panel', open),
+  projectFiles: () => ipcRenderer.invoke('project-files'),
+  projectFilesAdd: (arg) => ipcRenderer.invoke('project-files-add', arg),
+  projectFilesRemove: (p) => ipcRenderer.invoke('project-files-remove', p),
   assistantContext: (pid) => ipcRenderer.invoke('assistant-context', pid),
   assistantAddContext: () => ipcRenderer.invoke('assistant-add-context'),
   assistantRemoveContext: (dir) => ipcRenderer.invoke('assistant-remove-context', dir),

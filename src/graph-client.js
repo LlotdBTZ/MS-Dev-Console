@@ -36,9 +36,88 @@ function buildUrl(endpoint, resource, pathOrUrl, { query, apiVersion } = {}) {
   return url.toString();
 }
 
+// Retry-After, as milliseconds. The header is either a whole number of seconds
+// or an HTTP date, and a throttled caller that cannot read it has nothing to
+// wait by. Returns null when there is no usable value, which is the signal to
+// fall back to the caller's own backoff.
+function retryAfterMs(value) {
+  const raw = typeof value === 'string' ? value.trim() : (typeof value === 'number' ? String(value) : '');
+  if (!raw) return null;
+  if (/^\d+$/.test(raw)) {
+    const ms = Number(raw) * 1000;
+    return Number.isFinite(ms) && ms >= 0 ? ms : null;
+  }
+  const when = Date.parse(raw);
+  if (!Number.isFinite(when)) return null;
+  return Math.max(0, when - Date.now());
+}
+// THROTTLE RETRY, for callers that opt in (retryThrottle on request). Graph
+// answers 429 (and some 503s with Retry-After) when a tenant's budget is
+// spent. An unattended reader such as the drift sweep used to take that as
+// "no data" and judge the check unknown; one that asks waits as long as the
+// service said, within a cap, and tries again. The agent's tools do not opt
+// in: they report the throttle to the model with the wait, and the model
+// decides (see _formatResult in src/assistant.js).
+const THROTTLE_TRIES = 2;
+const THROTTLE_MAX_WAIT_MS = 30 * 1000;
+const THROTTLE_DEFAULT_WAIT_MS = 5 * 1000;
+
+/** Whether a response is a throttle worth waiting out. */
+function throttled(res) {
+  return !!res && (res.status === 429 || (res.status === 503 && !!res.retryAfter));
+}
+
+// Waits ms, or less if signal aborts first. Never rejects.
+function abortableSleep(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal && signal.aborted) return resolve();
+    const done = () => { clearTimeout(timer); if (signal) signal.removeEventListener('abort', done); resolve(); };
+    const timer = setTimeout(done, ms);
+    if (signal) signal.addEventListener('abort', done, { once: true });
+  });
+}
+
 class GraphClient {
-  constructor(auth) {
+  // sleep is injectable so a test can stand in for the wait.
+  constructor(auth, { sleep } = {}) {
     this.auth = auth;
+    this.sleep = typeof sleep === 'function' ? sleep : abortableSleep;
+  }
+
+  // One request, with the throttle retry a caller may opt into. Everything
+  // about the request itself is _request's (below). retryThrottle: for a GET
+  // only, a 429 (or a 503 with Retry-After) is waited out for as long as
+  // Retry-After asks, capped at maxWaitMs (30 s), at most `tries` (2) times.
+  // signal ends a wait the moment it aborts, and nothing is sent after that.
+  // budget, an object { ms } a caller shares across many requests, is the
+  // total waiting they may do together: a wait that does not fit in what is
+  // left is not started, so a long throttle costs a bounded time in all.
+  async request(profile, method, pathOrUrl, opts = {}) {
+    const res = await this._request(profile, method, pathOrUrl, opts);
+    // Only a GET is retried: a write that was throttled may be retried by the
+    // caller, which knows whether repeating it is safe.
+    const retry = opts && opts.retryThrottle;
+    if (!retry || String(method).toUpperCase() !== 'GET' || !throttled(res)) return res;
+    const tries = Number.isInteger(retry.tries) && retry.tries > 0 ? retry.tries : THROTTLE_TRIES;
+    const maxWait = Number.isFinite(retry.maxWaitMs) && retry.maxWaitMs >= 0 ? retry.maxWaitMs : THROTTLE_MAX_WAIT_MS;
+    const stopped = () => !!(retry.signal && retry.signal.aborted);
+    const budget = retry.budget && typeof retry.budget === 'object' && Number.isFinite(retry.budget.ms) ? retry.budget : null;
+    let last = res;
+    for (let k = 0; k < tries && throttled(last); k++) {
+      const asked = retryAfterMs(last.retryAfter);
+      const wait = Math.min(maxWait, asked === null ? THROTTLE_DEFAULT_WAIT_MS * (k + 1) : asked);
+      // A caller that has been told to stop is not kept waiting, and a shared
+      // budget that cannot cover this wait ends the retrying here.
+      if (stopped()) return last;
+      if (budget) {
+        if (budget.ms < wait) return last;
+        budget.ms -= wait;
+      }
+      await this.sleep(wait, retry.signal);
+      if (stopped()) return last;
+      last = await this._request(profile, method, pathOrUrl, opts);
+    }
+    return last;
   }
 
   // allowInteractive: pass false for anything the operator did not personally
@@ -84,7 +163,7 @@ class GraphClient {
   // timed-out call comes back as a status 0 failure with timedOut set. For a
   // write that is NOT "nothing happened": the request left, and Microsoft may
   // have applied it, so the message says to check before retrying.
-  async request(profile, method, pathOrUrl, { query, body, headers, resource = 'graph', apiVersion, allowInteractive = true, joinInteractive, beforeReplay, refuseSend, timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
+  async _request(profile, method, pathOrUrl, { query, body, headers, resource = 'graph', apiVersion, allowInteractive = true, joinInteractive, beforeReplay, refuseSend, timeoutMs = REQUEST_TIMEOUT_MS, readOnly = false } = {}) {
     const tokenOpts = { resource, allowInteractive };
     if (joinInteractive !== undefined) tokenOpts.joinInteractive = joinInteractive;
     const doit = async (forceFresh) => {
@@ -142,7 +221,9 @@ class GraphClient {
       } catch (err) {
         if (!err || (err.name !== 'TimeoutError' && err.name !== 'AbortError')) throw err;
         const secs = Math.round(timeoutMs / 1000);
-        const message = init.method === 'GET'
+        // readOnly: a read the API only takes as a POST (an advanced hunting
+        // query), so its timeout is worded as a read's, not a write's.
+        const message = init.method === 'GET' || readOnly
           ? `The ${resource} request did not answer within ${secs} seconds. Try again; if it keeps happening, the service may be degraded.`
           : `The ${resource} request did not answer within ${secs} seconds. It may or may not have been applied: read the current state before retrying, so the change is not made twice.`;
         return { status: 0, ok: false, url, timedOut: true, json: { error: { code: 'Timeout', message } } };
@@ -175,7 +256,9 @@ class GraphClient {
       // window anyway on any 403 - and the sweep across every profile is exactly
       // such a caller, so the operator was asked to authenticate to a tenant the
       // dialog does not name.
-      const elevated = await this.request(profile, method, pathOrUrl, { query, body, headers, resource: 'graphx', apiVersion, allowInteractive, joinInteractive, refuseSend });
+      // timeoutMs too: a caller that waits longer than the default (an
+      // advanced hunting query runs up to three minutes) waits as long here.
+      const elevated = await this.request(profile, method, pathOrUrl, { query, body, headers, resource: 'graphx', apiVersion, allowInteractive, joinInteractive, refuseSend, timeoutMs, readOnly });
       if (elevated.status !== 403) return elevated;
     }
     return res;
@@ -232,4 +315,4 @@ class GraphClient {
   }
 }
 
-module.exports = { GraphClient };
+module.exports = { GraphClient, retryAfterMs, throttled, abortableSleep, THROTTLE_TRIES, THROTTLE_MAX_WAIT_MS };

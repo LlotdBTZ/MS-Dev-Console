@@ -33,6 +33,15 @@ async function attach(target, label, shotsDir) {
   let next = 0;
   const pending = new Map();
   const errors = [];
+  // A page that goes away (the app crashed or was closed) fails every call still
+  // waiting on it and every later one. Left unsettled, they would let Node run
+  // out of work and exit 0, which reads as a pass.
+  let closed = false;
+  ws.onclose = () => {
+    closed = true;
+    for (const p of pending.values()) p.rej(new Error('the ' + label + ' page closed'));
+    pending.clear();
+  };
   ws.onmessage = (m) => {
     const d = JSON.parse(m.data);
     if (d.id && pending.has(d.id)) {
@@ -51,6 +60,7 @@ async function attach(target, label, shotsDir) {
     if (d.method === 'Log.entryAdded' && d.params.entry.level === 'error') errors.push('log: ' + d.params.entry.text.slice(0, 200));
   };
   const send = (method, params = {}) => new Promise((res, rej) => {
+    if (closed) { rej(new Error('the ' + label + ' page closed')); return; }
     const id = ++next;
     pending.set(id, { res, rej });
     ws.send(JSON.stringify({ id, method, params }));

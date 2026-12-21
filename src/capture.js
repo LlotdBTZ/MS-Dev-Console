@@ -66,6 +66,29 @@ function isDrivableUrl(url) {
   return u.protocol === 'https:' && ADMIN_HOST.test(u.hostname) && !CUSTOMER_HOST.test(u.hostname);
 }
 
+// Hosts the Azure portal serves blades from inside iframes (React views and
+// extension blades under *.portal.azure.net). They are not admin hosts a tab
+// or portal_navigate may open, but the blade the operator is working in is
+// drawn there, so the portal tools may map and act inside such a frame when
+// every frame around it is drivable too (frameUsable, src/portal-frames.js).
+// Only https. Microsoft runs these hosts, but onboarded partner extensions
+// are hosted there as well, so a frame here may hold partner-written UI: its
+// labels are untrusted page text like any other (UNTRUSTED_SOURCE_TOOLS), and
+// a click or typing in it is gated like one on the top page. See
+// docs/DECISIONS.md (2026-12-17).
+const PORTAL_FRAME_HOST = /(^|\.)portal\.azure\.net$/i;
+
+// May the portal tools map and act inside an embedded frame at this address?
+// What isDrivableUrl takes, and also an https Azure portal blade frame. Never
+// used for the top page or for an address the agent asks to open: those go
+// through isDrivableUrl alone.
+function isDrivableFrameUrl(url) {
+  if (isDrivableUrl(url)) return true;
+  let u;
+  try { u = new URL(String(url)); } catch { return false; }
+  return u.protocol === 'https:' && PORTAL_FRAME_HOST.test(u.hostname);
+}
+
 // May portal_screenshot load this url? Only an address isDrivableUrl takes
 // (https on a Microsoft admin host no customer writes), or, for an operator's
 // local portal, an https address on that portal's own origin (portalUrl),
@@ -162,4 +185,29 @@ function verifyCapture({ url, title, text, expect } = {}) {
   };
 }
 
-module.exports = { SIGNIN_HOST, MIN_TEXT, ADMIN_HOST, CUSTOMER_HOST, isAdminHost, isDrivableUrl, captureUrlAllowed, settleText, verifyCapture };
+// current_page's text, from every frame of the page. Many Azure, Entra and
+// Intune blades draw inside iframes, and the top document's innerText alone
+// is the portal's header and menus, which says nothing about the blade the
+// operator is looking at. The top document keeps at most mainMax characters
+// when frames have text of their own, so the menus cannot crowd the blade
+// out; each frame's text is added once (a frame repeated in the tree, or a
+// frame whose text the top document already shows, adds nothing), and the
+// whole is cut at max.
+function combineFrameTexts(mainText, frameTexts, { max = 6000, mainMax = 2500 } = {}) {
+  const clean = (t) => (typeof t === 'string' ? t.trim() : '');
+  const main = clean(mainText);
+  const frames = [];
+  const seen = new Set([main]);
+  for (const t of Array.isArray(frameTexts) ? frameTexts : []) {
+    const c = clean(t);
+    if (!c || seen.has(c) || main.includes(c)) continue;
+    seen.add(c);
+    frames.push(c);
+  }
+  const head = frames.length && main.length > mainMax ? main.slice(0, mainMax) + '\n...[portal page text truncated]' : main;
+  let text = [head, ...frames].filter(Boolean).join('\n\n');
+  if (text.length > max) text = text.slice(0, max) + '\n...[truncated]';
+  return text;
+}
+
+module.exports = { combineFrameTexts, SIGNIN_HOST, MIN_TEXT, ADMIN_HOST, CUSTOMER_HOST, isAdminHost, isDrivableUrl, isDrivableFrameUrl, captureUrlAllowed, settleText, verifyCapture };

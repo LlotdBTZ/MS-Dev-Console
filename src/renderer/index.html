@@ -89,6 +89,8 @@
       <button id="files-add" class="iconbtn" title="Attach a project folder" aria-label="Attach folder">&#43;</button>
       <button id="files-close" class="iconbtn" title="Close" aria-label="Close">&#10005;</button>
     </div>
+    <div id="name-file-form" class="name-file-form" hidden></div>
+    <div id="named-files" class="named-files" hidden></div>
     <div id="file-tree"></div>
   </aside>
 
@@ -543,7 +545,7 @@
          back. Empty, and taking no room, the rest of the time. -->
     <p id="pp-status" class="pp-status" role="status" aria-live="polite"></p>
     <div class="pop-divider"></div>
-    <p class="pop-head">Microsoft sign-in</p>
+    <p class="pop-head" id="pp-signin-head">Microsoft sign-in</p>
     <p id="pp-signin" class="pp-signin" aria-live="polite"></p>
     <button id="pp-switch" class="pop-action" role="menuitem">Switch Microsoft account</button>
     <button id="pp-signout" class="pop-action" role="menuitem">Sign out of Microsoft</button>
@@ -564,9 +566,39 @@
         <input id="f-name" type="text" spellcheck="false" autocomplete="off" placeholder="Customer A, GCC High" />
       </label>
 
-      <label class="fld">Tenant name <span class="dim">optional; the part before .onmicrosoft.com or .us. Needed for SharePoint admin.</span>
+      <!-- The label, hint and placeholder are rewritten per provider by
+           openModal: an AWS or Google Cloud profile names an account or a
+           project here, not a Microsoft tenant. -->
+      <label class="fld"><span id="f-tenant-label">Tenant name</span> <span class="dim" id="f-tenant-hint">optional; the part before .onmicrosoft.com or .us. Needed for SharePoint admin.</span>
         <input id="f-tenant" type="text" spellcheck="false" autocomplete="off" placeholder="contoso" />
       </label>
+      <!-- An AWS profile's IAM Identity Center sign-in settings (src/aws-sso.js),
+           shown only in an AWS cloud. Not secret; the token is kept by main. -->
+      <div class="fld-group" id="f-aws-group" hidden>
+        <p class="fld-group-title">AWS sign-in <span class="dim">IAM Identity Center</span></p>
+        <label class="fld">Access portal start URL
+          <input id="f-aws-start" type="text" spellcheck="false" autocomplete="off" placeholder="https://contoso.awsapps.com/start" />
+        </label>
+        <label class="fld">Identity Center region
+          <input id="f-aws-region" type="text" spellcheck="false" autocomplete="off" placeholder="us-east-1" />
+        </label>
+        <label class="fld">Account ID
+          <input id="f-aws-account" type="text" spellcheck="false" autocomplete="off" placeholder="123456789012" />
+        </label>
+        <label class="fld">Role name <span class="dim">the permission set to sign in as</span>
+          <input id="f-aws-role" type="text" spellcheck="false" autocomplete="off" placeholder="ReadOnlyAccess" />
+        </label>
+        <p class="fld-foot">Sign in from the profile menu once these are saved. The sign-in opens in this profile's own browser session, and its token is kept for this profile only, encrypted on this PC.</p>
+      </div>
+      <!-- A Google Cloud profile's project (src/gcloud-signin.js), shown only in
+           the Google Cloud cloud. The sign-in itself runs through gcloud. -->
+      <div class="fld-group" id="f-gcp-group" hidden>
+        <p class="fld-group-title">Google Cloud sign-in <span class="dim">through the Google Cloud CLI</span></p>
+        <label class="fld">Project ID
+          <input id="f-gcp-project" type="text" spellcheck="false" autocomplete="off" placeholder="contoso-prod" />
+        </label>
+        <p class="fld-foot">Sign in from the profile menu once this is saved. The sign-in opens in this profile's own browser session and is kept in a folder for this profile only, which the assistants cannot use directly. Needs the Google Cloud CLI installed on this PC.</p>
+      </div>
       <div class="fld-group" id="f-accounting-group" hidden>
         <p class="fld-group-title">Time keeping</p>
         <label class="check"><input id="f-timekeeping" type="checkbox" /> Measure agent time on this profile's tickets and send it to accounting for approval</label>
@@ -575,7 +607,10 @@
         <p class="dim" id="f-timekeeping-note" hidden></p>
       </div>
 
-      <div class="fld-group">
+      <!-- Hidden for an AWS or Google Cloud profile: autofill fills only
+           Microsoft sign-in pages, and such a profile has no Microsoft sign-in
+           to prompt for. -->
+      <div class="fld-group" id="f-signin-group">
         <p class="fld-group-title">Saved sign-in <span class="dim" id="vault-note"></span></p>
         <label class="fld">Sign-in email
           <input id="f-user" type="text" spellcheck="false" autocomplete="off" placeholder="admin@contoso.onmicrosoft.com" />

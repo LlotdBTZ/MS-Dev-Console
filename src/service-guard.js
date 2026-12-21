@@ -25,7 +25,7 @@
 // protection is never refused: creating a retention policy, a hold or an audit
 // setting, or turning audit on, always goes through, and so does every read.
 //
-// Like psIsReadOnly in assistant.js this is FAIL CLOSED within its scope. A
+// Like psIsReadOnly in ps-read-only.js this is FAIL CLOSED within its scope. A
 // value it cannot read - a variable it never saw assigned, a splat it cannot
 // resolve, a body that is not JSON - counts as the dangerous value. Wrong in
 // that direction costs one trip to the portal for a client already in arrears;
@@ -480,7 +480,8 @@ function stripScope(name) {
 function lex(text, mode) {
   const ps = mode !== 'sh';
   let src = String(text == null ? '' : text);
-  if (ps) src = src.replace(/[\u2013\u2014\u2015]/g, '-');
+  // A bare CR ends a line for PowerShell. Both replacements keep every position.
+  if (ps) src = src.replace(/[\u2013\u2014\u2015]/g, '-').replace(/\r(?!\n)/g, '\n');
   const n = src.length;
   const toks = [];
   const ctx = [];
@@ -503,7 +504,8 @@ function lex(text, mode) {
       if (open) {
         const bodyAt = i + 2 + open[0].length;
         const rest = src.slice(bodyAt);
-        const term = (isSq(d) ? /(^|\n)[ \t]*'@/ : /(^|\n)[ \t]*"@/).exec(rest);
+        // Only a terminator at the very start of a line ends a here-string.
+        const term = (isSq(d) ? /(^|\n)'@/ : /(^|\n)"@/).exec(rest);
         i = term ? bodyAt + term.index + term[0].length : n;
         push({ t: 'str', v: (term ? rest.slice(0, term.index) : rest).replace(/\r/g, ''), dq: isDq(d) }, start, i);
         continue;

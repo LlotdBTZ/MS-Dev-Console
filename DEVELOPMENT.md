@@ -8,13 +8,15 @@ The upstream author's build scripts were not recoverable; the setup below was ad
 1. Install Node.js (v22+, for the test runner's globs and the built-in WebSocket the smoke
    test uses; tested with v24 and v26) and VS Code.
 2. `npm install`, then `npx install-electron --no`. The first pins every dependency to an
-   exact version, Electron 45.6.1 included. Since Electron 42 the `electron` package no
+   exact version, Electron 45.8.1 included. Since Electron 42 the `electron` package no
    longer downloads its binary during install (a supply-chain hardening), so the second
    step fetches `node_modules\electron\dist\electron.exe`, which `npm run smoke` and the
    probes launch directly. `npm start` would also fetch it on first run.
-3. Copy the speech-to-text files (gitignored, ~69 MB) from an installed Flightdeck:
-   `%LOCALAPPDATA%\Programs\flightdeck\resources\app.asar.unpacked\vendor` → `.\vendor`.
-   Only voice input needs them; everything else runs without.
+3. `node scripts/vendor.js fetch` downloads the speech-to-text files (gitignored, ~69 MB)
+   from the `vendor-whisper-b5130` prerelease (with `gh`, as the repo's owner) and checks
+   each one against PINS in `src/voice-engine.js` before putting it in `vendor\whisper`.
+   Only voice input needs them; everything else runs without, but a release build
+   refuses to start without them.
 
 ## Run
 
@@ -27,7 +29,8 @@ The upstream author's build scripts were not recoverable; the setup below was ad
 | `npm run smoke` | Launches the app and drives it (about a minute; see Tests below). |
 | `npm run pack` | Builds `dist\win-unpacked\Microsoft Dev Console.exe` (no installer). |
 | `npm run dist` | Builds an NSIS installer in `dist\` (never publishes). |
-| `npm run release` | Runs `check`, `lint`, `test`, `npm audit --omit=dev --audit-level=high` and `npm audit signatures`, then builds and publishes the `package.json` version as a release on the private repo, which installed copies update from. `-- --dry-run` builds without publishing. Needs `gh` signed in as the repo's owner (it need not be the active account; the script asks for the owner's token), a clean `main` level with origin, and a CHANGELOG section for the version. |
+| Release workflow | The usual way to release (after `npm run smoke:release` has passed on the commit, see Tests): `gh workflow run release.yml --ref main` (check and build only) or `-f publish=true` (and publish). Runs on GitHub's Windows machines: fetches and checks the speech-to-text files, runs `npm run smoke`, then `npm run release -- --ci` (the gates below and the build); a separate job with the only write token publishes. See `.github/workflows/release.yml`. |
+| `npm run release` | The fallback when GitHub Actions is unavailable. Runs `check`, `lint`, `test`, `npm audit --omit=dev --audit-level=high`, `npm audit signatures` and `node scripts/vendor.js verify`, then builds and publishes the `package.json` version as a release on the private repo, which installed copies update from. `-- --dry-run` builds without publishing. Needs `gh` signed in as the repo's owner (it need not be the active account; the script asks for the owner's token), a clean `main` level with origin, and a CHANGELOG section for the version. |
 
 On GitHub, `.github/workflows/pr-check.yml` runs `check`, `lint`, `test` and both audits on
 each pull request to `main` (Windows runner, no build, no secrets; docs-only PRs skip it).
@@ -136,11 +139,27 @@ built-ins, so they add no dependencies.
   read-only `graph_read` (only a count is printed), a `request_approval` card that it answers
   No, and a message from the popout, then checks the bundled `claude.exe` is still in place.
   Each turn is added to that profile's conversation. Leave the app alone while it runs: a card
-  clicked by hand changes what it sees.
+  clicked by hand changes what it sees. It is also the release gate: on a clean working tree
+  whose commit is on GitHub, it posts a `smoke:signed-in` commit status (success or failure,
+  with only the count of checks passed), and `scripts/release.js` will not publish a commit
+  whose latest such status is not a success (`scripts/signed-in-gate.js`). It cannot tell
+  which code the running app was started from, so restart the app after pulling.
+- `npm run smoke:release` (`scripts/smoke-release.js`) is the usual way to run that test for a
+  release. It checks that the checkout is main's head with a clean tree and up-to-date
+  packages, starts the dev copy itself, opens the TEST tenant, sets Claude and Approve mode,
+  runs the test, puts the assistant's settings back and quits the app. The first run asks
+  which profile is the TEST tenant; the answer stays in `%APPDATA%\Flightdeck-Dev`, and it
+  asks again if that profile later points at another tenant or organization. It signs in to
+  nothing: an expired sign-in stops it, to be renewed with `npm start`. `-- --choose` changes
+  the tenant, and `-- --try` tests any commit and records nothing.
 
 Run `npm run check`, `npm run lint` and `npm test` after every change, `npm run smoke` after changes to
 `main.js`, either preload (`preload.js`, `no-passkeys-preload.js`) or the renderer, and `npm run smoke:signed-in` after changes to the
 agent's turn loop or tool results.
+
+On GitHub, the PR check runs `check`, `lint`, `test` and `smoke` on every PR that changes
+more than docs, and the Secret scan workflow runs gitleaks on every PR and push to main.
+To undo a bad release, see docs/ROLLBACK.md.
 
 ## Performance
 

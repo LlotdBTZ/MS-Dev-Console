@@ -36,8 +36,10 @@ const { execFileSync } = require('child_process');
 const { Assistant } = require('../../src/assistant');
 
 // The tools a worker may see. Everything else the worker can reach is the
-// cockpit server's, which goes through _canUseTool.
-const WORKER_TOP = ['functions.exec', 'functions.request_user_input', 'functions.request_user_input_async', 'functions.send_message_to_user_async', 'functions.wait'];
+// cockpit server's, which goes through _canUseTool. Codex 0.176 dropped the
+// synchronous request_user_input (its _async form stays), which only narrows
+// what a worker can call; Flightdeck never relied on either.
+const WORKER_TOP = ['functions.exec', 'functions.request_user_input_async', 'functions.send_message_to_user_async', 'functions.wait'];
 // apply_patch is refused by the read-only sandbox; the MCP resource tools reach
 // only the servers the worker is given (the cockpit); the clock reads the time.
 const WORKER_NESTED = ['apply_patch', 'clock__curr_time', 'list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource'];

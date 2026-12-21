@@ -18,6 +18,168 @@ A section with an empty body is a build that was published with no notes at
 all. Those are kept rather than dropped: the version and the date are still
 history, and the app says no notes were published for them.
 
+## 3.7.44  (2026-12-18)
+
+Security fixes to the checks that decide what the assistant may do without
+asking you. Please install this one promptly.
+
+- A PowerShell command could hide a change behind an oddly written comment or
+  piece of quoted text and be treated as a read, so it ran with no ticket and no
+  approval card. A command that only looked like a read could also empty a file
+  on this PC. Both are closed: anything the app cannot read with certainty now
+  counts as a change.
+- The check that blocks certain changes for clients in arrears could be misled
+  in two of the same ways, and no longer can.
+- A file search written with braces could get past the block on other profiles'
+  files. Every form of the pattern is now checked.
+- You may see a ticket asked for on a few PowerShell reads that did not need one
+  before, when they are written in an unusual way or name a type other than a
+  plain number, text or date.
+- Behind the scenes: every code change now starts the app in a test on GitHub
+  before it is merged, and every change is scanned for secrets.
+
+## 3.7.43  (2026-12-18)
+
+Security hardening for the installed app, and updated Electron and assistant
+engines.
+
+- Portal sign-ins are now encrypted on disk with your Windows account key, like
+  saved passwords already were. A copy of the app's data folder (a backup, a
+  synced or imaged profile) no longer carries usable sign-ins. Your current
+  sign-ins carry over. Going back to 3.7.42 or older after installing this
+  version signs every profile out, because older versions cannot read the
+  encrypted sign-ins.
+- The installed app can no longer be started as a plain Node program, have code
+  loaded into it through NODE_OPTIONS, or have a debugger attached, and it
+  refuses to start with a remote debugging port or with app files that were
+  changed after install. Other programs on this PC can no longer use the app
+  itself as a way into your tenant sessions. Running from source is unchanged.
+- Electron 45.8.1: Chromium security fixes (Chromium 156.0.8078.157) and
+  Node.js 24.24.0.
+- Bundled engines updated: the Claude engine (Claude Code 2.1.345) and Codex
+  0.176.0. Nothing should change in how they work. Codex helpers that read for
+  the assistant can no longer use Codex's own "ask the user" tool, which
+  Flightdeck never relied on.
+- The popped-out assistant and the Microsoft sign-in window now state their
+  sandbox setting outright instead of relying on Electron's default. Nothing
+  changes on screen.
+- Behind the scenes: releases are now built on GitHub from the exact code on
+  main, and published only after the signed-in agent test has passed on that
+  code. This is the first release made that way.
+
+## 3.7.42  (2026-12-17)
+
+The assistant can now work inside the portal's embedded panels, and can click
+and type at a point on a screenshot when a control has no usable label.
+
+- Panels inside frames: many Azure, Entra and Intune blades are drawn inside
+  embedded frames, where the assistant used to see only the portal's menus.
+  It can now list, click, type into and scroll the controls of those panels.
+  Only frames from the portal's own panel host are used, and only the ones on
+  screen, so panels the portal keeps hidden in the background are skipped.
+- Clicking and typing at a point: for controls the assistant cannot reach by
+  name (drawings, custom widgets, unlabelled buttons) or that ignore a scripted
+  click, it can now click or type at a point on a screenshot it just took. The
+  page sees a real click, without taking your mouse or focus. Before acting it
+  checks what is actually under that point with the same rules as any other
+  portal click, refuses password fields, and stops a click that would land
+  anywhere else. In Approve mode the card shows the control that is really at
+  that point, and an approval covers only that exact click.
+- Approval, ticket, Read-only and background rules are unchanged for both.
+- Security: the update check no longer uses a version of the semver library
+  with a known slowdown flaw (GHSA-rfgr-cjwv-66j6).
+- Not yet tried on a real tenant: working inside frames and clicking or typing
+  at a point. Treat the first use of each as a trial.
+
+## 3.7.41  (2026-12-16)
+
+New read tools so the assistant drives the portal less, named project files,
+and faster, clearer Terraform runs.
+
+- PIM role settings in one read: the assistant can now tell you what activating
+  a role requires (maximum duration, MFA, justification, ticket information,
+  approval and who approves) and how long eligible and active assignments may
+  last, without opening the PIM pages. It covers Microsoft Entra roles, PIM for
+  Groups and Azure resource roles at a subscription, resource group or
+  management group. For one role it also shows the notification settings and
+  when the policy last changed.
+- Defender advanced hunting: the assistant can run read-only advanced hunting
+  queries for devices, vulnerabilities, security recommendations and alerts,
+  instead of working through the Defender portal. It works in Commercial and
+  GCC High. The first use on a tenant asks a Global Administrator to consent
+  the ThreatHunting.Read.All permission.
+- Named project files: right-click a file in the Files panel and choose "Name
+  for the assistant..." to give it a short name, such as "tracker", and a note.
+  When you mention that name, the assistant opens that file instead of searching
+  for it. Only files in the profile's workspace or its added folders can be
+  named, and naming one gives the assistant no new access.
+- What you are looking at: when the assistant looks at the page on screen, it
+  now reads the text first, including blades drawn inside frames, and takes a
+  screenshot only when it needs to see the page or the page has little text.
+  This keeps long conversations lighter.
+- Terraform runs:
+  - A long plan or apply now shows its result first (the totals and any
+    errors), then the start and end of the output. Before, the totals and
+    errors at the end of a large plan could be cut off.
+  - Formatting and validating no longer need your Azure sign-in.
+  - Plans and applies wait up to a minute for a locked state instead of failing
+    at once.
+  - Providers are kept in one shared folder on this PC, so a new work folder's
+    init no longer downloads them again (about a third faster in testing).
+- New playbook: Intune enrollment for existing AVD session hosts and PAW VMs.
+  It finds Entra-joined hosts missing from Intune, brings them under Intune by
+  the path Microsoft documents (replacing a host deployed with enrollment on),
+  puts PAWs in their own device group and checks the result.
+- Fixed: the AVD deployment playbooks fetched the session host setup package
+  from the Commercial host. In GCC High, an AVD playbook asked for a file
+  the Government host does not have, so its session hosts would fail to set
+  up. Both now take the same package from the cloud's own host.
+- The daily drift check now waits out Microsoft Graph throttling instead of
+  reporting the throttled checks as unknown, and reads role members a few
+  roles at a time.
+- Not yet tried on a real tenant: the PIM and advanced hunting reads, named
+  files in a real conversation, and the enrollment playbook. Treat the first
+  use of each as a trial.
+
+## 3.7.40  (2026-12-14)
+
+AWS and Google Cloud join Microsoft in the cloud rail, with sign-in and read-only
+assistant access per profile.
+
+- Two new clouds, AWS and Google Cloud, sit beside Commercial and GCC High. Each
+  profile in them gets its console pages: for AWS the Management Console, IAM,
+  Identity Center, Security Hub, GuardDuty, CloudTrail, CloudWatch,
+  Organizations and Billing; for Google Cloud the console, IAM, the Admin
+  console, Security Command Center, Logs, resources and Billing.
+- AWS profiles sign in to IAM Identity Center from the profile menu. Set the
+  access portal start URL, region, account ID and role in Edit profile. The
+  approval page opens in that profile's own browser session, and its sign-in
+  is kept for that profile only, encrypted on this PC.
+- Google Cloud profiles sign in through the Google Cloud CLI, which needs to be
+  installed on this PC. Set the project ID in Edit profile. Google's page opens
+  in the profile's own session and the code is passed to gcloud for you.
+- The assistant on an AWS or Google Cloud profile can read its configuration and
+  security state: EC2, IAM, CloudTrail, CloudWatch Logs, KMS, Config,
+  Organizations, GuardDuty, Security Hub and S3 bucket settings on AWS, and
+  Compute, IAM, Logging, Security Command Center, Cloud Asset Inventory, GKE,
+  Cloud SQL and more on Google Cloud. It reads only, from a fixed list, and only
+  the profile's own account or project. It never reads secrets, credentials or
+  stored files, and it changes nothing in AWS or Google Cloud.
+- AWS and Google Cloud profiles have no Microsoft sign-in, and the Microsoft
+  tools (Graph, Azure, PowerShell, Terraform) are not offered on them.
+- Your own AWS and Google Cloud credentials on this PC are no longer visible to
+  the assistants or to terminals in the app, on any profile. In a terminal here,
+  aws and gcloud no longer use your own sign-in; use a normal terminal for your
+  own work. If such credentials are on this PC, the app tells you once what it
+  does to keep the assistants away from them.
+- The assistant's PowerShell (ps_run) now starts without your own credentials,
+  and its commands get the same path checks as the shell's.
+- Fixed: after you opened GCC High, its Microsoft 365 service health box stayed
+  on the home screen of every other cloud.
+- Not yet tried against a real AWS account or Google Cloud project: the
+  sign-ins and reads have only been tested against stand-ins, so treat the
+  first use of each as a trial.
+
 ## 3.7.39  (2026-12-09)
 
 You can now search the assistant's messages.

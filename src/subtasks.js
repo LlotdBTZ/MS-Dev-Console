@@ -13,6 +13,7 @@
 //
 // Pure: no Electron, no filesystem.
 'use strict';
+const { isGovCloud } = require('./portals');
 
 const TOOL = 'subtask_run';
 const KEY = 'subtaskWorkers';
@@ -30,7 +31,10 @@ const MAX_WORKERS = 12;
 // here: a worker's tool set is built before the loader tools are added, so it
 // never has one.)
 const ALLOW_COCKPIT = new Set([
-  'graph_read', 'azure_read', 'log_query', 'service_messages', 'service_health', 'portal_list',
+  'graph_read', 'azure_read', 'log_query', 'pim_role_settings', 'hunting_query', 'service_messages', 'service_health', 'portal_list',
+  // An AWS or Google Cloud profile's read (src/cloud-read.js): reads only,
+  // pinned to its account or project, as azure_read is to its tenant.
+  'aws_read', 'gcp_read',
   'ticket_list', 'ticket_read', 'workspace_read', 'workspace_list', 'workspace_search',
 ]);
 const ALLOW_BUILTIN = new Set(['Read', 'Glob', 'Grep', 'LS']);
@@ -153,9 +157,11 @@ const THIS_COMPUTER = 'this computer';
 // for it. The operator decided this is a warning and not a block: the Custom API
 // engine can already be chosen on these profiles, and the call stays theirs. A
 // model on this computer sends nothing out, so it needs none.
+// Which clouds are government clouds is the catalog's to say (isGovCloud), so
+// an AWS or Google Cloud profile is not warned about as one.
 function govWarning({ cloud, added }) {
   const leaving = (added || []).filter((w) => w && w.company !== THIS_COMPUTER);
-  if (cloud === 'commercial' || !leaving.length) return null;
+  if (!isGovCloud(cloud) || !leaving.length) return null;
   const companies = [...new Set(leaving.map((w) => w.company))].join(', ');
   return {
     message: 'Send government tenant data to ' + companies + '?',

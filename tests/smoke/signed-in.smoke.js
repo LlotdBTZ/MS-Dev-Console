@@ -2,7 +2,9 @@
 // to a TEST tenant and a Claude account, over its DevTools port. Run with
 // `npm run smoke:signed-in` after starting the app with a debug port, e.g.
 //   electron . --remote-debugging-port=9223
-// (see DEVELOPMENT.md). It does not launch, restart or sign in to anything.
+// (see DEVELOPMENT.md). It does not launch, restart or sign in to anything;
+// npm run smoke:release (scripts/smoke-release.js) does the starting and runs
+// this, and is the usual way to run it for a release.
 //
 // It runs real agent turns against the profile on screen, so it refuses to
 // start unless:
@@ -30,11 +32,20 @@
 // conversation and can name things in the tenant.
 //
 // Every turn it sends is added to the profile's conversation history.
+//
+// Its result is the release gate (scripts/signed-in-gate.js): when it finishes
+// on a clean working tree whose commit is on GitHub, it posts a
+// "smoke:signed-in" commit status there: pending when it starts, then success
+// or failure, with only the count of checks passed. scripts/release.js will not publish a commit whose
+// latest such status is not a success. It cannot see which code the running
+// app was started from, so restart the app after changing or pulling code.
 'use strict';
+const { execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { sleep, targets, findPage, attach, checker, isMain, isPopout } = require('./cdp');
+const gate = require('../../scripts/signed-in-gate');
 
 const PORT = Number(process.env.SMOKE_PORT) || 9223;
 const REPO = path.resolve(__dirname, '..', '..');
@@ -51,12 +62,20 @@ function bundledClaude() {
 // the run to finish. Returns the text of the conversation after `marker` (the
 // tail of what was sent), so the reply can be read without the prompt in it.
 async function turn(page, text, marker, { timeoutMs = 120000, onWait } = {}) {
-  await page.evaluate(`(() => {
+  // Checked in the same step as the send: the composer belongs to whichever
+  // profile is on screen, and one clicked mid-run could be a client's.
+  const moved = await page.evaluate(`(async () => {
+    const s = await window.cockpit.getState();
+    const a = s.assistantSettings || {};
+    if (!s.profile || s.profile.id !== ${JSON.stringify(turn.profileId)}) return 'another profile came on screen';
+    if (a.mode !== 'approve' || a.engine !== 'claude') return 'the assistant is no longer on Claude in Approve mode';
     const i = document.getElementById('asst-input');
     i.value = ${JSON.stringify(text)};
     i.dispatchEvent(new Event('input', { bubbles: true }));
     document.getElementById('asst-send').click();
+    return '';
   })()`);
+  if (moved) throw new Error(moved + ', so nothing more was sent');
   // Finished means: the run was seen going (Stop showing, or the thinking
   // indicator up) and is now neither, with a reply after the prompt. Waiting
   // for "started" matters: right after Send the page can show the thinking
@@ -103,9 +122,58 @@ async function noteSuggestion(page, label) {
   console.log(`INFO suggestion after ${label}: ${s.shown ? 'shown, ' + s.length + ' chars' : 'none'}; run went on ${tail} after the reply showed`);
 }
 
+// The commit this test speaks for, and whether the working tree is clean (a
+// result for a tree with changes in it belongs to no commit).
+function sourceState() {
+  const git = (args) => execFileSync('git', args, { cwd: REPO, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  try { return { sha: git(['rev-parse', 'HEAD']), clean: git(['status', '--porcelain']) === '' }; } catch { return { sha: null, clean: false }; }
+}
+
+// Where this run's result goes: its commit, with gh as the repo owner, or
+// the reason it cannot be recorded. Decided once, when the run starts.
+function recordTarget(start) {
+  if (process.env.SMOKE_NO_RECORD === '1') return { why: 'it was asked not to be (--try).' };
+  if (!start.sha || !start.clean) return { why: 'the working tree has changes. Commit, push, restart the app and run again to release this.' };
+  const token = gate.ownerToken();
+  if (!token) return { why: 'the GitHub CLI has no token for the repo owner (gh auth login).' };
+  const env = { ...process.env, GH_TOKEN: token };
+  try {
+    execFileSync('gh', ['api', 'repos/' + gate.GH_REPO + '/commits/' + start.sha, '--jq', '.sha'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  } catch {
+    return { why: start.sha.slice(0, 7) + ' is not on GitHub; push it first.' };
+  }
+  return { sha: start.sha, env };
+}
+
+// Posts one status, or says why it could not. Never fails the run.
+function post(target, state, description) {
+  try {
+    gate.record(target.sha, state, description, target.env);
+    return true;
+  } catch (err) {
+    console.log('NOT RECORDED for release: posting the status failed (' + String((err && err.message) || err).split('\n')[0] + ').');
+    return false;
+  }
+}
+
+// Replaces the run's pending status with its result. A tree that changed, or
+// a HEAD that moved, during the run is recorded as a failure: the result
+// belongs to no single commit, and the pending status must not be left alone.
+function recordResult(start, target) {
+  if (target.why) return console.log('NOT RECORDED for release: ' + target.why);
+  const end = sourceState();
+  if (!end.clean || end.sha !== start.sha) {
+    post(target, 'failure', 'the working tree changed during the run');
+    return console.log('NOT RECORDED for release: the working tree changed, or HEAD moved, during the run; recorded as a failure.');
+  }
+  const ok = !failed();
+  if (post(target, ok ? 'success' : 'failure', summary())) console.log('RECORDED for release: ' + gate.CONTEXT + ' ' + (ok ? 'success' : 'failure') + ' on ' + start.sha.slice(0, 7));
+}
+
 const cardsNow = (page) => page.evaluate("document.querySelectorAll('#asst-log .approval').length");
 
 (async () => {
+  process.exitCode = 1; // until the end says otherwise
   if (process.env.SMOKE_TEST_TENANT !== '1') {
     console.error('Refusing to run: set SMOKE_TEST_TENANT=1 to confirm the profile on screen is a TEST tenant. This test reads from it with Graph.');
     process.exit(2);
@@ -114,6 +182,12 @@ const cardsNow = (page) => page.evaluate("document.querySelectorAll('#asst-log .
     console.error(`No running Flightdeck on DevTools port ${PORT}. Start it with --remote-debugging-port=${PORT} (DEVELOPMENT.md), or set SMOKE_PORT.`);
     process.exit(2);
   }
+  // Marked pending first, so a run that is killed or hangs closes the gate
+  // instead of leaving an earlier success on this commit standing.
+  const start = sourceState();
+  const target = recordTarget(start);
+  if (target.why) console.log('NOTE: this result will not be recorded for a release: ' + target.why);
+  else post(target, 'pending', 'running');
   const mainTarget = await findPage(PORT, isMain, 5000);
   if (!mainTarget) { console.error('The main window was not found on that port.'); process.exit(2); }
   const main = await attach(mainTarget, 'main', SHOTS);
@@ -123,9 +197,12 @@ const cardsNow = (page) => page.evaluate("document.querySelectorAll('#asst-log .
     const s = await main.evaluate('window.cockpit.getState()');
     const settings = s.assistantSettings || {};
     if (!s.profile || s.profile.kind) throw new Error('the profile on screen is not a tenant profile; open the test tenant first');
+    // npm run smoke:release names the profile the operator chose.
+    if (process.env.SMOKE_PROFILE_ID && s.profile.id !== process.env.SMOKE_PROFILE_ID) throw new Error('the profile on screen is not the chosen TEST tenant');
     if (settings.mode !== 'approve') throw new Error(`the assistant is in ${settings.mode || 'an unknown'} mode; switch it to Approve first`);
     if (settings.engine !== 'claude') throw new Error(`the engine is ${settings.engine || 'not chosen'}; this test drives Claude`);
     if (s.assistantPoppedOut) throw new Error('the assistant is popped out; pop it back in first');
+    turn.profileId = s.profile.id;
     check('bundled claude.exe present before', fs.existsSync(bundledClaude()));
 
     // 1. No tools.
@@ -188,6 +265,7 @@ const cardsNow = (page) => page.evaluate("document.querySelectorAll('#asst-log .
     for (const page of [main, pop]) if (page) check(`${page.label}: no console errors or exceptions`, page.errors.length === 0, page.errors.slice(0, 5).join(' | '));
     for (const page of [main, pop]) if (page) page.close();
     console.log('\n' + summary());
+    recordResult(start, target);
     fs.rmSync(SHOTS, { recursive: true, force: true });
     process.exit(failed() ? 1 : 0);
   }

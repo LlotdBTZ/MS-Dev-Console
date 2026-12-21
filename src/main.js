@@ -15,6 +15,17 @@ const {
   crashReporter,
 } = require('electron');
 const path = require('path');
+// An installed build refuses to start with Chromium's DevTools switches. The
+// fuses turn off Node's --inspect (package.json build.electronFuses), but
+// --remote-debugging-port and --remote-debugging-pipe are Chromium's and no
+// fuse covers them: either would let another program read every portal
+// session over CDP. There is deliberately no opt-in, since a variable or flag
+// that allowed it would be open to the same program. Source runs keep them;
+// the smoke tests drive `electron .` (see docs/DECISIONS.md, Electron fuses).
+// Exits before the data folder is chosen, so a refused launch touches nothing.
+if (app.isPackaged && (app.commandLine.hasSwitch('remote-debugging-port') || app.commandLine.hasSwitch('remote-debugging-pipe'))) {
+  process.exit(1);
+}
 // Running from source (npm start / VS Code debug): keep this copy's data in its
 // own folder so it never reads or writes the installed Flightdeck's profiles,
 // vault, sign-in sessions or tokens, and so the two can run side by side (the
@@ -52,7 +63,13 @@ if (!app.isPackaged) {
 app.setPath('crashDumps', path.join(app.getPath('userData'), 'Crashpad'));
 try { crashReporter.start({ uploadToServer: false }); } catch { /* diagnosis only; never block a launch */ }
 const { unpackedPath, cmdConsoleLine } = require('./paths');
-const { CLOUDS, CATEGORY_ORDER, portalsForCloud, findPortal, mediaHosts, trustedHosts, otherCloudOf, applyLocalPortals, builtinIds } = require('./portals');
+const { CLOUDS, CATEGORY_ORDER, isGovCloud, portalsForCloud, findPortal, mediaHosts, trustedHosts, otherCloudOf, applyLocalPortals, builtinIds } = require('./portals');
+const { isOtherProviderCloud } = require('./clouds');
+const cloudCliEnv = require('./cloud-cli-env');
+const operatorStores = require('./operator-stores');
+const { AwsSso, createFileStore: createAwsSsoStore } = require('./aws-sso');
+const { writeFileAtomicSync } = require('./atomic-write');
+const gcloudSignin = require('./gcloud-signin');
 // One operator's private sites, read from the app-data folder and never from
 // the packaged tree. Every entry is bound to one profile (src/local-portals.js).
 const localPortals = require('./local-portals');
@@ -100,7 +117,9 @@ const { Tickets } = require('./tickets');
 const { Scheduler, runAgentVia } = require('./scheduler');
 const baseline = require('./baseline');
 const drift = require('./drift');
-const { settleText, verifyCapture, isDrivableUrl, captureUrlAllowed } = require('./capture');
+const { settleText, verifyCapture, isDrivableUrl, isDrivableFrameUrl, captureUrlAllowed, combineFrameTexts } = require('./capture');
+const { makeShot, pointOnPage, keyEvent, SELECT_ALL, pointInFrame, frameIndex, frameChainOk } = require('./portal-pointer');
+const { MAP_MAX, SUB_START, frameUsable, framesToMap, keepOwnRefs, subBudget, mainKeep, mergeFrameMaps, frameForRef, frameOnScreen, frameToScroll } = require('./portal-frames');
 const pricing = require('./pricing');
 const configbackup = require('./configbackup');
 const autofill = require('./autofill');
@@ -198,6 +217,7 @@ function plainFault(err) {
     }
   });
 }
+const { mapLimit } = require('./map-limit');
 const { wireFilesIpc } = require('./files-ipc');
 const { wireAccountIpc } = require('./account-ipc');
 const { wireMailboxIpc } = require('./mailbox-ipc');
@@ -374,6 +394,16 @@ const assistantBusy = (id) => !!assistant && (assistant.isBusy(id) || startingRu
 let psBridge = null;
 let graphAuth = null; // shared token broker (also used by the mailbox connections)
 let graphClient = null; // shared Graph/mail client
+let awsSso = null; // AWS Identity Center sign-in, per AWS profile (src/aws-sso.js)
+let gcloud = null; // Google Cloud sign-in through gcloud, per Google Cloud profile (src/gcloud-signin.js)
+// Where the Cloud SDK is, looked for once (status() asks on every state push,
+// and the lookup walks PATH) and again each time the operator presses Sign in,
+// so an SDK installed while the app runs is found.
+let gcloudCommand;
+function gcloudLocate(again = false) {
+  if (again || gcloudCommand === undefined) gcloudCommand = gcloudSignin.locate(process.env, fs.existsSync);
+  return gcloudCommand;
+}
 // This copy's folder under Documents for playbooks, tickets and workspaces
 // (src/data-root.js), set at startup before anything uses it.
 let DATA_ROOT = null;
@@ -423,6 +453,18 @@ const profileTerminals = terminals.createTerminals({
   env: (profile) => terminals.terminalEnv(assistant ? assistant._profileProcessEnv(profile) : null, {
     profile,
     ownAzureDir: (p) => terminals.ensureTerminalAzureDir(app.getPath('userData'), p.id),
+    // Its AWS and gcloud folders likewise: the terminals' own, not the agent's.
+    ownCloudDirs: (p) => {
+      const dirs = cloudCliEnv.profileDirs(app.getPath('userData'), p.id, { terminal: true });
+      if (!dirs) return null;
+      try {
+        fs.mkdirSync(dirs.aws, { recursive: true });
+        fs.mkdirSync(dirs.gcloud, { recursive: true });
+      } catch {
+        return null;
+      }
+      return dirs;
+    },
   }),
   isDir: (dir) => {
     try { return fs.statSync(dir).isDirectory(); } catch { return false; }
@@ -469,9 +511,19 @@ function portalConfigured() {
   return localPortals.allApiApps(localEntries).some((a) => a.kind === 'portal');
 }
 // The profiles the accounting app is bound to: the scheduled accountant's.
+// The tenant profiles in a Microsoft cloud. The background jobs that read a
+// tenant through Graph (the drift sweep, the Message Center sweep) and the
+// accounting schedule, whose application tokens come from the same Microsoft
+// sign-in, walk these and never an AWS or Google Cloud profile: graph-auth
+// refuses those, and such a profile would only show up as "not signed in" in
+// every report.
+function microsoftTenantProfiles() {
+  return store.data.profiles.filter((p) => !p.kind && !isOtherProviderCloud(p.cloud));
+}
+
 function accountingAppProfileIds() {
-  return store.data.profiles
-    .filter((p) => !p.kind && localPortals.apiApps(localEntries, p.id).some((a) => a.kind === 'accounting'))
+  return microsoftTenantProfiles()
+    .filter((p) => localPortals.apiApps(localEntries, p.id).some((a) => a.kind === 'accounting'))
     .map((p) => p.id);
 }
 // The profiles whose Edit profile dialog has time keeping switched on. The
@@ -1386,6 +1438,21 @@ function serializeState() {
       // be told, because the alternative is a saved password that silently
       // stops working and a sign-in page that sits there doing nothing.
       autofillNotice: autofillNotices.get(profile.id) || null,
+      // An AWS profile's Identity Center settings, which are not secret, and
+      // where its sign-in stands. No token ever reaches the page.
+      aws: profile.cloud === 'aws' && !profile.kind ? {
+        startUrl: profile.awsStartUrl || '',
+        region: profile.awsSsoRegion || '',
+        accountId: profile.awsAccountId || '',
+        roleName: profile.awsRoleName || '',
+        signIn: awsSso ? awsSso.status(profile) : { state: 'signed-out' },
+      } : null,
+      // A Google Cloud profile's project and where its gcloud sign-in stands:
+      // the signed-in account's address at most, never a token.
+      gcp: profile.cloud === 'gcp' && !profile.kind ? {
+        project: profile.gcpProject || '',
+        signIn: gcloud ? gcloud.status(profile) : { state: 'signed-out' },
+      } : null,
     },
     // The operator's private sites that carry their own top-bar button. Each
     // one is bound to a profile and is deliberately NOT in `catalog`: the
@@ -2447,30 +2514,71 @@ async function activePage(profileId, { shot = false } = {}) {
   const rec = tabsRec.active ? views.get(tabKey(profile.id, tabsRec.active)) : null;
   if (!rec) return null;
   const wc = rec.view.webContents;
-  let text = '';
+  // The text of every frame, not just the top document: many blades draw
+  // inside iframes, and the top document alone is the portal's menus (see
+  // combineFrameTexts in src/capture.js). A frame that refuses the read, or
+  // has gone by the time it is asked, adds nothing.
+  const READ_TEXT = 'document.body ? document.body.innerText : ""';
+  // userGesture false, for every frame: reading text needs no gesture, and a
+  // true one would hand each frame - a cross-origin iframe included - the
+  // transient activation that unlocks pop-ups, fullscreen and clipboard writes.
+  let mainText = '';
   try {
-    text = await wc.executeJavaScript('document.body ? document.body.innerText : ""', true);
+    mainText = await wc.executeJavaScript(READ_TEXT, false);
   } catch {
     /* portal may block eval; url/title still useful */
   }
-  if (text && text.length > 6000) text = text.slice(0, 6000) + '\n...[truncated]';
-  const info = { url: wc.getURL(), title: wc.getTitle(), text: text || '' };
-  if (shot) {
-    try {
-      let img = await wc.capturePage();
-      if (img.getSize().width > 1200) img = img.resize({ width: 1200 });
-      // JPEG here, not PNG: this image rides into the model's context on every
-      // current_page call, and JPEG is 5-10x smaller for portal UI at a quality
-      // that stays fully readable. Document screenshots (portal_screenshot)
-      // remain PNG since they go to disk, not into context.
-      const jpg = img.toJPEG(70);
-      info.jpegBase64 = jpg.toString('base64');
-      info.path = await screenshotFile(profile, `current-${Date.now()}.jpg`, jpg);
-    } catch (e) {
-      info.captureError = e.message;
+  const frameTexts = [];
+  try {
+    const frames = (wc.mainFrame && wc.mainFrame.framesInSubtree) || [];
+    for (const f of frames) {
+      if (f === wc.mainFrame) continue;
+      try { frameTexts.push(await f.executeJavaScript(READ_TEXT, false)); } catch { /* a frame that refuses adds nothing */ }
     }
-  }
+  } catch { /* no frame tree: the top document's text stands */ }
+  const text = combineFrameTexts(mainText, frameTexts);
+  const info = { url: wc.getURL(), title: wc.getTitle(), text: text || '' };
+  if (shot) Object.assign(info, await takeShot(rec, profile, 'current'));
   return info;
+}
+
+// Screenshot ids handed out for the pointer tools, one sequence for the app.
+let pointerShotSeq = 0;
+
+// A screenshot of what the view shows now, downscaled for the model's
+// context, saved to the workspace, and recorded on rec as the picture the
+// pointer tools (portal_click_at, portal_type_at) may take a point from: the
+// latest one only, while it is fresh and the page is still at its address
+// (pointOnPage, src/portal-pointer.js). Returns { jpegBase64, path, shotId,
+// shotSize } or { captureError }.
+async function takeShot(rec, profile, prefix) {
+  const wc = rec.view.webContents;
+  try {
+    let img = await wc.capturePage();
+    if (img.getSize().width > 1200) img = img.resize({ width: 1200 });
+    // JPEG here, not PNG: this image rides into the model's context on every
+    // call that attaches it, and JPEG is 5-10x smaller for portal UI at a
+    // quality that stays fully readable. Document screenshots
+    // (portal_screenshot) remain PNG since they go to disk, not into context.
+    const jpg = img.toJPEG(70);
+    const size = img.getSize();
+    // The viewport in CSS pixels at the same moment, to map a point on the
+    // picture back to the page. Read without a user gesture: it is a read.
+    let css = null;
+    try { css = await wc.executeJavaScript('[innerWidth, innerHeight]', false); } catch { /* no mapping: no shot id */ }
+    const out = {
+      jpegBase64: jpg.toString('base64'),
+      path: await screenshotFile(profile, `${prefix}-${Date.now()}.jpg`, jpg),
+    };
+    if (Array.isArray(css) && css[0] > 0 && css[1] > 0) {
+      rec.pointerShot = makeShot('s' + (++pointerShotSeq), { imgW: size.width, imgH: size.height, cssW: css[0], cssH: css[1], url: wc.getURL(), at: Date.now() });
+      out.shotId = rec.pointerShot.id;
+      out.shotSize = `${size.width} x ${size.height}`;
+    }
+    return out;
+  } catch (e) {
+    return { captureError: e.message };
+  }
 }
 
 // ---------------------------------------------------------------- portal automation
@@ -2519,7 +2627,11 @@ function activeRecFor(profileId) {
   return rec;
 }
 
-const SNAPSHOT_JS = `(function(){
+// The element map of one frame. start is the first ref this frame gives out
+// and limit the most elements it may add: refs run on from frame to frame
+// (see mapFrames), so a ref is a plain number that names one element in one
+// frame.
+const SNAPSHOT_JS = (start, limit) => `(function(){
   // A form field's value is what the operator typed, not what the field is
   // called, so it never becomes the label. An input has no inner text, so a
   // password box named only by aria-labelledby or a <label for> used to fall
@@ -2537,8 +2649,8 @@ const SNAPSHOT_JS = `(function(){
   for(var k=0;k<old.length;k++) old[k].removeAttribute('data-cc-ref');
   var sel='a[href], button, input, select, textarea, summary, [role=button], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=checkbox], [role=switch], [role=link], [onclick]';
   var nodes=Array.prototype.slice.call(document.querySelectorAll(sel));
-  var out=[], ref=0;
-  for(var i=0;i<nodes.length && out.length<160;i++){
+  var out=[], ref=${Number(start) || 0}, LIMIT=${Number(limit) || 0};
+  for(var i=0;i<nodes.length && out.length<LIMIT;i++){
     var el=nodes[i]; if(!vis(el)) continue;
     var tag=el.tagName.toLowerCase(); var type=(el.getAttribute('type')||'').toLowerCase();
     if(tag==='input' && type==='hidden') continue;
@@ -2551,6 +2663,140 @@ const SNAPSHOT_JS = `(function(){
   return { url: location.href, title: document.title, elements: out };
 })();`;
 
+// How much of an embedded frame's viewport is visible in the top page, in
+// square pixels, or -1 when the page as a whole is hidden. Measured from
+// inside the frame, since a cross-origin frame cannot see the iframe element
+// that holds it: a full-viewport probe is watched by an IntersectionObserver,
+// whose implicit root is the top page's viewport, clipped by every ancestor's
+// overflow. A frame that is display:none, scrolled or moved off screen, or
+// clipped away by its blade's container shows 0. A visibility:hidden iframe
+// is not caught (the observer measures geometry, not paint). Nothing is
+// measured in a hidden page: a hidden view does no rendering
+// (backgroundThrottling), so the observer would never answer. An observer
+// that has not answered within 400 ms counts as nothing shown.
+const FRAME_SHOWN_JS = `new Promise(function(res){
+  try {
+    if (document.visibilityState === 'hidden') { res(-1); return; }
+    var d = document.createElement('div');
+    d.style.cssText = 'position:fixed;left:0;top:0;width:100%;height:100%;pointer-events:none;visibility:hidden;';
+    (document.body || document.documentElement).appendChild(d);
+    var done = false, io = null;
+    var fin = function(a){ if (done) return; done = true; try { io && io.disconnect(); } catch (e) {} d.remove(); res(a); };
+    io = new IntersectionObserver(function(es){ var r = es[0] && es[0].intersectionRect; fin(r ? Math.round(r.width * r.height) : 0); });
+    io.observe(d);
+    setTimeout(function(){ fin(0); }, 400);
+  } catch (e) { res(0); }
+})`;
+
+// frameOnScreen's input for one frame; a frame that refuses counts as not
+// shown. userGesture false: measuring needs none.
+async function frameShown(f) {
+  try {
+    return Number(await f.executeJavaScript(FRAME_SHOWN_JS, false)) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+// A frame's host for the element map's group headings. Never throws.
+function frameHost(f) {
+  try { return hostOf(f.url); } catch { return ''; }
+}
+
+// The drivable embedded frames of rec's page (the top frame left out), in
+// tree order. Never throws.
+function embeddedFrames(rec) {
+  const wc = rec.view.webContents;
+  let main = null;
+  let all = [];
+  try {
+    main = wc.mainFrame;
+    all = (main && main.framesInSubtree) || [];
+  } catch { /* no frame tree: the top frame alone */ }
+  return { main, subs: framesToMap(main, all, isDrivableFrameUrl).filter((f) => f !== main) };
+}
+
+// The element map of the whole page: the top document, then every embedded
+// frame on screen that frameUsable takes (its own address and every
+// ancestor's drivable as a frame; see src/portal-frames.js). The top page
+// itself has already passed isDrivableUrl in every caller.
+//
+// The top document is mapped first with the whole budget (refs from 0), the
+// frames next (refs from SUB_START), and the top document is then cut to what
+// the frames leave, so a page whose frames add nothing keeps all of its own.
+// Only refs in the range a frame was given are taken from it (keepOwnRefs).
+// Records on rec which frame each ref was given out in, so a click, a
+// keystroke or a scroll to a ref runs in that frame and no other; a stale
+// data-cc-ref from an older map is never looked up.
+//
+// userGesture false: mapping reads the page and tags elements, which needs no
+// gesture, and a true one would hand each embedded frame the transient
+// activation that unlocks pop-ups and clipboard writes (as in activePage).
+// Throws when no frame could be mapped at all.
+async function mapFrames(rec) {
+  const wc = rec.view.webContents;
+  const { main, subs } = embeddedFrames(rec);
+  let firstError = null;
+  let mainEls = [];
+  let mainMapped = false;
+  if (main && frameUsable(main, isDrivableFrameUrl)) {
+    try {
+      mainEls = keepOwnRefs(await main.executeJavaScript(SNAPSHOT_JS(0, MAP_MAX), false), 0, MAP_MAX);
+      mainMapped = true;
+    } catch (e) {
+      firstError = e;
+    }
+  }
+  // Frames off screen are left out: the portal keeps earlier blades alive in
+  // hidden iframes, and their buttons would otherwise be mapped, clicked and
+  // counted against the budget ahead of the blade the operator is on.
+  const shown = await Promise.all(subs.map(frameShown));
+  const parts = [];
+  let start = SUB_START;
+  let budget = subBudget(mainEls.length);
+  let subCount = 0;
+  for (let i = 0; i < subs.length && budget > 0; i++) {
+    if (!frameOnScreen(shown[i])) continue;
+    const f = subs[i];
+    let els;
+    try {
+      els = keepOwnRefs(await f.executeJavaScript(SNAPSHOT_JS(start, budget), false), start, budget);
+    } catch (e) {
+      // A frame that refuses, or has gone by the time it is asked, adds
+      // nothing; the rest of the page is still mapped.
+      if (!firstError) firstError = e;
+      continue;
+    }
+    if (!els.length) continue;
+    parts.push({ frame: f, host: frameHost(f) || 'embedded frame', elements: els });
+    subCount += els.length;
+    budget -= els.length;
+    // The next frame starts past every ref this one kept, so no two frames'
+    // ranges can overlap whatever this frame returned.
+    start = Math.max(...els.map((e) => e.ref)) + 1;
+  }
+  if (!mainMapped && !parts.length) {
+    rec.refFrames = [];
+    throw firstError || new Error('no part of this page could be mapped');
+  }
+  const top = { frame: main, host: '', elements: mainEls.slice(0, mainKeep(mainEls.length, subCount)) };
+  const { map, ranges } = mergeFrameMaps([top, ...parts], { url: wc.getURL(), title: wc.getTitle() });
+  rec.refFrames = ranges;
+  return map;
+}
+
+// The frame the latest element map gave ref to, checked again now: it may
+// have closed, or it or a frame around it may have navigated off a Microsoft
+// admin host, since the map was made. Returns { frame } or { error }.
+function frameOfRef(rec, ref) {
+  const f = frameForRef(rec.refFrames, ref);
+  if (!f) return { error: 'element not found; take a fresh snapshot' };
+  if (!frameUsable(f, isDrivableFrameUrl)) {
+    return { error: "Refused: that element's frame has closed or is no longer on a Microsoft admin portal. Take a fresh snapshot." };
+  }
+  return { frame: f };
+}
+
 async function portalSnapshot(profileId) {
   const rec = activeRecFor(profileId);
   if (!rec) return { error: 'No portal is open. Open one first.' };
@@ -2559,7 +2805,7 @@ async function portalSnapshot(profileId) {
   const wc = rec.view.webContents;
   if (!isDrivableUrl(wc.getURL())) return { error: 'Portal automation is only allowed on Microsoft admin portals.' };
   try {
-    return await wc.executeJavaScript(SNAPSHOT_JS, true);
+    return await mapFrames(rec);
   } catch (e) {
     return { error: 'snapshot failed: ' + e.message };
   }
@@ -2573,6 +2819,9 @@ async function portalNavigate(profileId, url) {
   if (!isDrivableUrl(url)) return { error: `Refused: ${hostOf(url) || 'that address'} is not an https address on a Microsoft admin portal.` };
   const crossed = crossCloudRefusal(store.data.profiles.find((p) => p.id === rec.profileId) || store.activeProfile(), url);
   if (crossed) return { error: crossed };
+  // The old map's refs, and any screenshot's points, name the page being left.
+  rec.refFrames = [];
+  rec.pointerShot = null;
   rec.view.webContents.loadURL(url);
   await waitForLoad(rec.view.webContents);
   return { ok: true, url: rec.view.webContents.getURL() };
@@ -2591,9 +2840,9 @@ async function settleAfterAction(wc) {
 
 // The refreshed element map is returned WITH each action result so the agent can
 // chain actions without a separate portal_snapshot round trip per step.
-async function freshElements(wc) {
+async function freshElements(rec) {
   try {
-    return await wc.executeJavaScript(SNAPSHOT_JS, true);
+    return await mapFrames(rec);
   } catch {
     return null;
   }
@@ -2645,10 +2894,15 @@ async function portalClick(profileId, ref, navOnly = false) {
   const js = `(function(){ var el=document.querySelector('[data-cc-ref="'+${JSON.stringify(String(ref))}+'"]'); if(!el) return {ok:false,error:'element not found; take a fresh snapshot'};
     if(${navOnly ? 'true' : 'false'}){ var v=${NAV_CLASSIFY}(el); if(!v.nav) return {ok:false, notNavigation:true, error:'Refused: this was called with intent "navigate" but the element is not navigation - '+v.why+'. Call it again with intent "change" and a ticket.'}; }
     el.scrollIntoView({block:'center'}); el.click(); return {ok:true, text:(el.innerText||el.value||'').replace(/\\s+/g,' ').trim().slice(0,90)}; })();`;
+  const at = frameOfRef(rec, ref);
+  if (at.error) return { ok: false, error: at.error };
+  // Whatever the click does, a point read off an earlier screenshot may no
+  // longer be over the same control.
+  rec.pointerShot = null;
   try {
-    const r = await wc.executeJavaScript(js, true);
+    const r = await at.frame.executeJavaScript(js, true);
     await settleAfterAction(wc);
-    if (r && r.ok) r.page = await freshElements(wc);
+    if (r && r.ok) r.page = await freshElements(rec);
     return r;
   } catch (e) {
     return { ok: false, error: e.message };
@@ -2667,7 +2921,11 @@ async function portalClick(profileId, ref, navOnly = false) {
 // document does nothing at all. This picks the element that is actually
 // scrollable and biggest on screen, and reports what it did so the agent can
 // tell "moved" from "already at the bottom" instead of scrolling forever.
-const SCROLL_JS = (dir, ref, amount) => `(function(){
+//
+// With measure set it scrolls nothing and reports the area of the panel it
+// would move, so portalScroll can pick, across the page's frames, the one
+// whose panel is the operator's (an embedded blade scrolls inside its frame).
+const SCROLL_JS = (dir, ref, amount, measure = false) => `(function(){
   var REF=${JSON.stringify(ref === undefined || ref === null ? null : String(ref))};
   if(REF!==null){
     var t=document.querySelector('[data-cc-ref="'+REF+'"]');
@@ -2695,6 +2953,7 @@ const SCROLL_JS = (dir, ref, amount) => `(function(){
   }
   var doc=document.scrollingElement||document.documentElement;
   if(!best) best = scrollable(doc) ? doc : null;
+  if(${measure ? 'true' : 'false'}) return {ok:true, area: !best ? 0 : best===doc ? innerWidth*innerHeight : bestArea};
   if(!best) return {ok:true, moved:false, how:'nothing on this page scrolls', atTop:true, atBottom:true};
   var before=best.scrollTop;
   var page=Math.max(120, Math.round(best.clientHeight*0.85));
@@ -2719,13 +2978,46 @@ async function portalScroll(profileId, dir, ref, amount) {
   if (browseFav) return { ok: false, error: browseFav };
   const wc = rec.view.webContents;
   if (!isDrivableUrl(wc.getURL())) return { ok: false, error: 'Automation only on Microsoft admin portals.' };
+  // A ref is scrolled to in the frame the latest map gave it out in. Without
+  // one, the frame is the one with the largest scrolling panel the operator
+  // can see: each drivable frame is measured (which moves nothing, so it runs
+  // without a user gesture), and an embedded frame counts only for the part
+  // of it on screen, so a hidden earlier blade is never the one scrolled.
+  let frame = null;
+  if (ref !== undefined && ref !== null) {
+    const at = frameOfRef(rec, ref);
+    if (at.error) return { ok: false, error: at.error };
+    frame = at.frame;
+  } else {
+    const { main, subs } = embeddedFrames(rec);
+    const measures = [];
+    const measure = async (f, shown) => {
+      try {
+        const m = await f.executeJavaScript(SCROLL_JS(dir, null, amount, true), false);
+        measures.push({ frame: f, area: m && m.area, shown });
+      } catch { /* a frame that refuses is not scrolled */ }
+    };
+    if (main && frameUsable(main, isDrivableFrameUrl)) await measure(main, undefined);
+    const shown = await Promise.all(subs.map(frameShown));
+    for (let i = 0; i < subs.length; i++) {
+      if (frameOnScreen(shown[i])) await measure(subs[i], shown[i]);
+    }
+    frame = frameToScroll(measures) || main;
+    // Checked again just before acting: the frame may have closed or moved
+    // off an admin host while the others were measured. The top frame is
+    // covered by the isDrivableUrl check above.
+    if (!frame || (frame !== main && !frameUsable(frame, isDrivableFrameUrl))) {
+      return { ok: false, error: 'The scrolling panel closed or left the Microsoft admin portal while it was measured. Try again.' };
+    }
+  }
+  rec.pointerShot = null; // the page moves under any earlier screenshot
   try {
-    const r = await wc.executeJavaScript(SCROLL_JS(dir, ref, amount), true);
+    const r = await frame.executeJavaScript(SCROLL_JS(dir, ref, amount), true);
     if (r && r.ok) {
       // Lazy lists render on scroll, so settle before mapping or the new rows
       // are missed and the agent concludes the page ended where it did not.
       await settleAfterAction(wc);
-      r.page = await freshElements(wc);
+      r.page = await freshElements(rec);
     }
     return r;
   } catch (e) {
@@ -2742,16 +3034,455 @@ async function portalType(profileId, ref, text, navOnly = false) {
   if (!isDrivableUrl(wc.getURL())) return { ok: false, error: 'Automation only on Microsoft admin portals.' };
   const js = `(function(){ var el=document.querySelector('[data-cc-ref="'+${JSON.stringify(String(ref))}+'"]'); if(!el) return {ok:false,error:'element not found; take a fresh snapshot'}; if((el.getAttribute('type')||'').toLowerCase()==='password') return {ok:false,error:'refused: will not type into a password field'};
     if(${navOnly ? 'true' : 'false'}){ var v=${NAV_CLASSIFY_INPUT}(el); if(!v.nav) return {ok:false, notNavigation:true, error:'Refused: this was called with intent "navigate" but '+v.why+'. Call it again with intent "change" and a ticket.'}; } var d=Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value'); (d&&d.set?d.set:function(v){el.value=v}).call(el, ${JSON.stringify(String(text))}); el.dispatchEvent(new Event('input',{bubbles:true})); el.dispatchEvent(new Event('change',{bubbles:true})); return {ok:true}; })();`;
+  const at = frameOfRef(rec, ref);
+  if (at.error) return { ok: false, error: at.error };
+  rec.pointerShot = null; // a filtered list moves under any earlier screenshot
   try {
-    const r = await wc.executeJavaScript(js, true);
+    const r = await at.frame.executeJavaScript(js, true);
     if (r && r.ok) {
       await settleAfterAction(wc); // search boxes filter lists as you type
-      r.page = await freshElements(wc);
+      r.page = await freshElements(rec);
     }
     return r;
   } catch (e) {
     return { ok: false, error: e.message };
   }
+}
+
+// ---------------------------------------------------------------- pointer tools
+
+// The pointer tools (portal_click_at, portal_type_at) send real mouse and
+// keyboard events through the Chrome DevTools Protocol, as a person's input
+// would arrive: trusted events, routed by the browser to whichever frame is
+// under the point, cross-site frames included. Before anything is sent, the
+// element under the point is found and judged in its own frame (hitTestPoint).
+//
+// The debugger is attached for one action and detached after it, so nothing
+// stays attached between calls. Focus is emulated while it is attached, so the
+// page takes keyboard input without the window being focused: the operator
+// can keep typing elsewhere, and the view can be one not on screen.
+
+// Runs fn with the view's debugger attached and every cross-site frame's
+// session known (sessions: frame id -> session id). Returns what fn returns,
+// or { ok: false, error }.
+async function withPageDebugger(wc, fn) {
+  const dbg = wc.debugger;
+  if (dbg.isAttached()) {
+    return { ok: false, error: 'The page is busy with another pointer action, or DevTools is open on it. Try again in a moment, or close DevTools.' };
+  }
+  try {
+    dbg.attach('1.3');
+  } catch (e) {
+    return { ok: false, error: 'Could not reach the page: ' + e.message };
+  }
+  const sessions = new Map();
+  const onMessage = (_e, method, params) => {
+    if (method === 'Target.attachedToTarget' && params && params.targetInfo) sessions.set(params.targetInfo.targetId, params.sessionId);
+  };
+  dbg.on('message', onMessage);
+  const send = (method, params = {}, sessionId) => dbg.sendCommand(method, params, sessionId);
+  try {
+    // A cross-site frame's target id is its frame id. Its session is reported
+    // before this command returns (checked against Electron 45).
+    await send('Target.setAutoAttach', { autoAttach: true, waitForDebuggerOnStart: false, flatten: true });
+    return await fn({ send, sessions });
+  } catch (e) {
+    return { ok: false, error: 'The page did not answer: ' + e.message };
+  } finally {
+    dbg.removeListener('message', onMessage);
+    try { dbg.detach(); } catch { /* already gone with the page */ }
+  }
+}
+
+// Run on the node under the point, in its own frame: the control it belongs
+// to (the closest actionable ancestor, since the point usually lands on a
+// label or an icon inside a button) and the same verdicts portal_click and
+// portal_type reach for a ref. A field's typed value is never read: the label
+// comes from aria-label, title, placeholder or visible text only.
+const POINT_CONTROL = "a[href], button, input, select, textarea, summary, [role=button], [role=tab], [role=menuitem], [role=menuitemcheckbox], [role=menuitemradio], [role=checkbox], [role=radio], [role=switch], [role=link], [role=option], [role=treeitem], [onclick], [contenteditable]";
+const POINT_JUDGE = `function(){
+  var node=this, el=node && node.nodeType===1 ? node : (node && node.parentElement);
+  if(!el) return {tag:'', label:'', clickNav:false, clickWhy:'there is nothing at that point', entry:false, typeNav:false, typeWhy:'there is nothing at that point'};
+  var act=el.closest(${JSON.stringify(POINT_CONTROL)})||el;
+  var tag=act.tagName.toLowerCase(), type=(act.getAttribute('type')||'').toLowerCase();
+  var label=String(act.getAttribute('aria-label')||act.getAttribute('title')||act.getAttribute('placeholder')||act.innerText||'').replace(/\\s+/g,' ').trim().slice(0,90);
+  var click=(${NAV_CLASSIFY})(act), typed=(${NAV_CLASSIFY_INPUT})(act);
+  var entry=tag==='textarea' || (tag==='input' && ['submit','button','checkbox','radio','reset','image','file','range','color','hidden'].indexOf(type)<0) || !!act.isContentEditable;
+  return {tag:tag, type:type, role:(act.getAttribute('role')||''), label:label, password:type==='password', entry:entry,
+    clickNav:!!click.nav, clickWhy:click.why, typeNav:!!typed.nav, typeWhy:typed.why};
+}`;
+
+// Before the click: guard the frame of the control that was hit. The
+// browser routes a real click by its own hit test, which can briefly
+// disagree with the DOM's (a blade sliding in, a frame just laid out). The
+// control was judged, and for intent "navigate" let through with no ticket
+// and no card, on what the DOM said was there, so a click that lands on
+// anything else in this frame must not act: a window capture listener, the
+// first to see the event, cancels any trusted press, release or click whose
+// target is outside the control before the page's own handlers run. It also
+// records whether the click reached the control. POINT_DELIVERED reads that
+// and removes the guard.
+//
+// A click the browser routes into a different frame altogether is not seen
+// here and cannot be stopped. hitTestPoint runs again just before the click
+// to keep that window as small as it can be; see docs/DECISIONS.md.
+const POINT_WATCH = `function(){
+  var el=this && this.nodeType===1 ? this : (this && this.parentElement);
+  if(!el) return false;
+  var act=el.closest(${JSON.stringify(POINT_CONTROL)})||el, w={got:false, blocked:false, types:['pointerdown','mousedown','pointerup','mouseup','click','auxclick','dblclick','contextmenu']};
+  w.fn=function(e){
+    if(!e.isTrusted) return;
+    var inside=e.target && (act===e.target || (e.target.nodeType===1 || e.target.nodeType===3) && act.contains(e.target));
+    if(inside){ if(e.type==='click') w.got=true; return; }
+    w.blocked=true; e.preventDefault(); e.stopImmediatePropagation();
+  };
+  for(var i=0;i<w.types.length;i++) window.addEventListener(w.types[i], w.fn, true);
+  // Belt and braces: the guard takes itself off after 15 s even if nothing
+  // ever reads it, so a pointer action that died half way can never leave
+  // the operator's own clicks in this frame cancelled.
+  var self=this;
+  w.timer=setTimeout(function(){ for(var j=0;j<w.types.length;j++) window.removeEventListener(w.types[j], w.fn, true); if(self.__flightdeckClick===w) delete self.__flightdeckClick; }, 15000);
+  this.__flightdeckClick=w;
+  return true;
+}`;
+const POINT_DELIVERED = `function(){
+  var w=this && this.__flightdeckClick;
+  if(!w) return {got:false, blocked:false};
+  clearTimeout(w.timer);
+  for(var i=0;i<w.types.length;i++) window.removeEventListener(w.types[i], w.fn, true);
+  delete this.__flightdeckClick;
+  return {got:w.got, blocked:w.blocked};
+}`;
+
+// After the click: is the keyboard focus now in the control that was hit,
+// in a frame that has the focus (with focus emulated, the frame the browser
+// would send keys to)?
+const POINT_HAS_FOCUS = `function(){
+  var el=this && this.nodeType===1 ? this : (this && this.parentElement), a=document.activeElement;
+  if(!el||!a||!document.hasFocus()) return false;
+  var act=el.closest('input, textarea, [contenteditable]')||el;
+  return a===act || act.contains(a);
+}`;
+
+function urlHost(u) {
+  try { return new URL(u).hostname; } catch { return ''; }
+}
+
+// What is under the point (x, y in the top page's CSS pixels), followed down
+// through embedded frames. Refuses a point inside a frame that is not
+// drivable, or under one that is not (frameChainOk), so the pointer reaches
+// no further than the element map does. Returns the judgement of
+// POINT_JUDGE with the frame's host, plus where to find the node again
+// (_sid, _objectId; internal, never returned to the agent), or { error }.
+async function hitTestPoint({ send, sessions }, x, y) {
+  let sid;
+  let px = x;
+  let py = y;
+  for (let depth = 0; depth < 8; depth++) {
+    await send('DOM.getDocument', { depth: 0 }, sid);
+    const frames = frameIndex(await send('Page.getFrameTree', {}, sid));
+    const hit = await send('DOM.getNodeForLocation', { x: px, y: py, includeUserAgentShadowDOM: false, ignorePointerEventsNone: false }, sid);
+    // The top level's root is the page itself; an embedded frame's session
+    // has that frame as its root, and it was checked as a frame on the way in.
+    if (!frameChainOk(frames, hit.frameId, depth ? isDrivableFrameUrl : isDrivableUrl, isDrivableFrameUrl)) {
+      return { error: 'Refused: that point is inside a frame that is not on a Microsoft admin portal.' };
+    }
+    const host = depth || frames.get(hit.frameId).parentId !== undefined ? urlHost(frames.get(hit.frameId).url) : '';
+    const { node } = await send('DOM.describeNode', { backendNodeId: hit.backendNodeId }, sid);
+    if ((node.nodeName === 'IFRAME' || node.nodeName === 'FRAME') && node.frameId) {
+      // A frame from another site: the point carries on in its own session,
+      // moved into the frame's own coordinates.
+      const child = sessions.get(node.frameId);
+      if (!child) return { error: 'That point is on an embedded frame the pointer cannot see into. Try portal_snapshot and portal_click.' };
+      const box = await send('DOM.getBoxModel', { backendNodeId: hit.backendNodeId }, sid);
+      const size = await send('Runtime.evaluate', { expression: '[innerWidth, innerHeight]', returnByValue: true }, child);
+      const v = (size && size.result && size.result.value) || [];
+      const p = pointInFrame(box && box.model && box.model.content, px, py, v[0], v[1]);
+      if (!p) return { error: 'That point is on the edge of an embedded frame, or the frame is drawn scaled. Pick a point well inside the control.' };
+      const childFrames = frameIndex(await send('Page.getFrameTree', {}, child));
+      const root = [...childFrames.values()].find((f) => f.parentId === undefined);
+      if (!root || !isDrivableFrameUrl(root.url)) return { error: 'Refused: that point is inside a frame that is not on a Microsoft admin portal.' };
+      px = p.x;
+      py = p.y;
+      sid = child;
+      continue;
+    }
+    const obj = await send('DOM.resolveNode', { backendNodeId: hit.backendNodeId }, sid);
+    const judged = await send('Runtime.callFunctionOn', { objectId: obj.object.objectId, functionDeclaration: POINT_JUDGE, returnByValue: true }, sid);
+    const r = (judged && judged.result && judged.result.value) || {};
+    return { ...r, frame: host, _sid: sid, _objectId: obj.object.objectId, _backendNodeId: hit.backendNodeId, _frameId: hit.frameId };
+  }
+  return { error: 'That point is inside too many nested frames.' };
+}
+
+// What the agent is told it hit: the control's tag, role and label, and the
+// frame it is in. Page text, fenced by the tool like the element map.
+function hitSummary(hit) {
+  return {
+    tag: hit.tag + (hit.type ? ':' + hit.type : '') + (hit.role ? ' role=' + hit.role : ''),
+    label: hit.label || '',
+    ...(hit.frame ? { frame: hit.frame } : {}),
+  };
+}
+
+// A mouse click at (x, y), top-page CSS pixels: move, press, release. The
+// browser routes it to whatever frame is there, as it would a person's.
+async function sendClick(send, x, y) {
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { type, x, y, button: type === 'mouseMoved' ? 'none' : 'left', clickCount: type === 'mouseMoved' ? 0 : 1 });
+  }
+}
+
+// One key, down and up. A key that produces text (Enter) goes down as a
+// keyDown carrying it, so the page sees the character too.
+async function sendKey(send, ev) {
+  const base = { key: ev.key, code: ev.code, windowsVirtualKeyCode: ev.windowsVirtualKeyCode, modifiers: ev.modifiers || 0 };
+  await send('Input.dispatchKeyEvent', ev.text ? { type: 'keyDown', ...base, text: ev.text } : { type: 'rawKeyDown', ...base });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', ...base });
+}
+
+// The checks every pointer action shares: an open, drivable portal tab that
+// is not a browse favorite, and a point on its latest screenshot. pin is the
+// approval the gate recorded for this exact call (see _pointerPins in
+// assistant.js), or null. A point approved on a card is checked against the
+// control the card showed (pinMismatch) instead of the screenshot's 2-minute
+// age, since the card may have waited longer, up to POINTER_PIN_MAX_MS.
+// Returns { rec, wc, pt, pin } or { error }.
+function pointerTarget(profileId, args, pin = null) {
+  const rec = activeRecFor(profileId);
+  if (!rec) return { error: 'No portal is open.' };
+  const browseFav = browseFavoriteRefusal(rec);
+  if (browseFav) return { error: browseFav };
+  const wc = rec.view.webContents;
+  if (!isDrivableUrl(wc.getURL())) return { error: 'Automation only on Microsoft admin portals.' };
+  const carded = !!(pin && pin.node);
+  const pt = pointOnPage(rec.pointerShot, args, { url: wc.getURL(), now: Date.now(), maxAgeMs: carded ? POINTER_PIN_MAX_MS : undefined });
+  if (pt.error) return { error: pt.error };
+  return { rec, wc, pt, pin: carded ? pin : null };
+}
+
+// How long after its screenshot an approved point may still be clicked: the
+// card may wait longer than the screenshot's own 2 minutes, but an operator
+// away for longer is asked again on a fresh picture.
+const POINTER_PIN_MAX_MS = 10 * 60 * 1000;
+
+// What identifies the control under a point for "is it still the one on the
+// card". node is the element itself: its frame and the browser's id for the
+// node, which stays the same across debugger sessions for as long as the
+// element lives, so two look-alike buttons are not confused. sig is what it
+// showed: tag, type, role, label and frame.
+function hitSig(hit) {
+  return [hit.tag, hit.type, hit.role, hit.label, hit.frame].map((v) => String(v || '')).join('|');
+}
+function hitNode(hit) {
+  return `${hit._frameId || ''}:${hit._backendNodeId || ''}`;
+}
+
+// Looks at a point before an approval card is raised, so the card can show
+// the control actually there and not only the agent's label for it. Sends
+// nothing to the page but the hit test. Returns { hit, pin: { sig, node } }
+// for the gate to keep with the approval, or { error }.
+async function portalPeekAt(profileId, args) {
+  const t = pointerTarget(profileId, args);
+  if (t.error) return { error: t.error };
+  const out = await withPageDebugger(t.wc, async (api) => {
+    const hit = await hitTestPoint(api, t.pt.x, t.pt.y);
+    if (hit.error) return { error: hit.error };
+    return { hit: hitSummary(hit), pin: { sig: hitSig(hit), node: hitNode(hit) } };
+  });
+  return out && out.error ? { error: out.error } : out;
+}
+
+// The refusal when the control under an approved point is not the element
+// the card showed.
+function pinMismatch(t, hit) {
+  if (!t.pin || (t.pin.node === hitNode(hit) && t.pin.sig === hitSig(hit))) return null;
+  return { ok: false, hit: hitSummary(hit), error: 'The control at that point is no longer the one shown on the approval card, so nothing was sent. Take a fresh screenshot and try again.' };
+}
+
+// After a pointer action: the page settles, and a fresh screenshot (with a
+// new id) goes back with the result, so the agent sees what its click did
+// and picks the next point on a current picture.
+async function afterPointer(rec, profileId, out) {
+  rec.pointerShot = null;
+  // A fresh picture after anything that reached the page, a click that went
+  // astray included; a refusal sent nothing, so the old picture would do,
+  // but it is cleared too so every point is read off a picture taken after
+  // the last thing the agent tried.
+  if (!out || !(out.ok || out.sent)) return out;
+  await settleAfterAction(rec.view.webContents);
+  const profile = profileById(profileId);
+  if (profile) Object.assign(out, await takeShot(rec, profile, 'pointer'));
+  return out;
+}
+
+// Puts POINT_WATCH's guard on the control that was hit, then hit-tests the
+// point again: if something else is there now, the guard comes off and
+// nothing is sent. The guard comes off on every way out but success, which
+// hands it to the caller, who must take it off with readGuard in a finally.
+// Returns {} or { error }.
+async function guardAndRecheck(api, pt, hit) {
+  await api.send('Runtime.callFunctionOn', { objectId: hit._objectId, functionDeclaration: POINT_WATCH, returnByValue: true }, hit._sid);
+  let again;
+  try {
+    again = await hitTestPoint(api, pt.x, pt.y);
+  } catch (e) {
+    await readGuard(api.send, hit);
+    throw e;
+  }
+  if (again.error || again._sid !== hit._sid || again._backendNodeId !== hit._backendNodeId) {
+    await readGuard(api.send, hit);
+    return { error: 'The page changed under that point while it was being checked, so nothing was sent. Take a fresh screenshot.' };
+  }
+  return {};
+}
+
+// Takes the guard off and says whether the click reached the control and
+// whether one was cancelled. { gone: true } when the control's page could not
+// be asked: it was replaced, which a click that navigates does. Never throws.
+async function readGuard(send, hit) {
+  try {
+    const r = await send('Runtime.callFunctionOn', { objectId: hit._objectId, functionDeclaration: POINT_DELIVERED, returnByValue: true }, hit._sid);
+    return (r && r.result && r.result.value) || {};
+  } catch {
+    return { gone: true };
+  }
+}
+
+// A refusal's reason, from the page's own attributes, goes to the agent
+// inside the fenced control description rather than in the error text.
+function refusedHit(hit, why) {
+  return { ...hitSummary(hit), why: String(why || '').slice(0, 120) };
+}
+
+// portal_click_at: a real click at a point on the latest screenshot. With
+// navOnly (intent "navigate", no ticket and no card), the control under the
+// point must be one NAV_CLASSIFY calls navigation, judged in its own frame
+// before the click is sent.
+async function portalClickAt(profileId, args, navOnly = false, pin = null) {
+  const t = pointerTarget(profileId, args, pin);
+  if (t.error) return { ok: false, error: t.error };
+  const out = await withPageDebugger(t.wc, async ({ send, sessions }) => {
+    const hit = await hitTestPoint({ send, sessions }, t.pt.x, t.pt.y);
+    if (hit.error) return { ok: false, error: hit.error };
+    if (navOnly && !hit.clickNav) {
+      return { ok: false, notNavigation: true, hit: refusedHit(hit, hit.clickWhy), error: 'Refused: this was called with intent "navigate" but the control at that point can act (see why below). Call it again with intent "change" and a ticket.' };
+    }
+    const changed = pinMismatch(t, hit);
+    if (changed) return changed;
+    const guard = await guardAndRecheck({ send, sessions }, t.pt, hit);
+    if (guard.error) return { ok: false, hit: hitSummary(hit), error: guard.error };
+    let started = false;
+    let failure = null;
+    let d = {};
+    try {
+      await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      started = true;
+      await sendClick(send, t.pt.x, t.pt.y);
+    } catch (e) {
+      failure = e;
+    } finally {
+      d = await readGuard(send, hit);
+      await send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    }
+    if (failure) {
+      return started
+        ? { ok: false, sent: true, hit: hitSummary(hit), error: 'The page stopped answering while the click was being sent, so it may or may not have happened. Look at the attached screenshot before trying again.' }
+        : { ok: false, hit: hitSummary(hit), error: 'The page did not answer, so nothing was sent: ' + failure.message };
+    }
+    // The control's page was replaced straight after the click, which is
+    // what a click that navigates does: sent, very likely worked, not
+    // confirmed. Reported as done, with the screenshot to check, so the
+    // agent does not repeat a click that already acted.
+    if (d.gone) return { ok: true, unconfirmed: true, hit: hitSummary(hit) };
+    // Not delivered: the click was sent, so the result says so and a fresh
+    // screenshot goes back with it; the agent must look at what happened
+    // before it tries again, not assume nothing did.
+    if (!d.got) {
+      return {
+        ok: false, sent: true, hit: hitSummary(hit),
+        error: d.blocked
+          ? 'The click landed beside that control and was cancelled, so nothing in that frame acted on it. The page may still have been settling. Look at the attached screenshot before trying again.'
+          : 'The click was sent, but that control did not receive it: something may have moved over it or the page was still settling. Look at the attached screenshot to see what happened before trying again.',
+      };
+    }
+    return { ok: true, hit: hitSummary(hit) };
+  });
+  return afterPointer(t.rec, profileId, out);
+}
+
+// portal_type_at: click into the text field at a point, replace what it
+// holds with text (unless append), then optionally press one key from the
+// short list (keyEvent). Refused on a password field and on anything that is
+// not a text field. With navOnly the field must be a search or filter box
+// (NAV_CLASSIFY_INPUT) and the key Tab or Escape. The text goes in only when
+// the click reached that field and the keyboard focus is in it, in a frame
+// that has the focus.
+const NAV_KEYS = new Set(['Tab', 'Escape']);
+async function portalTypeAt(profileId, args, navOnly = false, pin = null) {
+  const a = args || {};
+  const key = a.key ? keyEvent(a.key) : null;
+  if (a.key && !key) return { ok: false, error: 'That key is not one portal_type_at can press.' };
+  // Enter can submit the form a "search" box sits in, and an arrow key can
+  // pick an option in a combobox, so neither is navigation however the field
+  // is labelled. With intent "navigate" only Tab and Escape, which move focus
+  // or close a menu, may follow the text.
+  if (navOnly && key && !NAV_KEYS.has(a.key)) {
+    return { ok: false, notNavigation: true, error: `Refused: pressing ${a.key} can submit or choose something, so it is not navigation. Leave key out (search boxes filter as you type), or call it again with intent "change" and a ticket.` };
+  }
+  const t = pointerTarget(profileId, a, pin);
+  if (t.error) return { ok: false, error: t.error };
+  const out = await withPageDebugger(t.wc, async ({ send, sessions }) => {
+    const hit = await hitTestPoint({ send, sessions }, t.pt.x, t.pt.y);
+    if (hit.error) return { ok: false, error: hit.error };
+    if (hit.password) return { ok: false, hit: hitSummary(hit), error: 'Refused: will not type into a password field.' };
+    if (!hit.entry) return { ok: false, hit: hitSummary(hit), error: 'That point is not on a text field. Pick a point inside the field.' };
+    if (navOnly && !hit.typeNav) {
+      return { ok: false, notNavigation: true, hit: refusedHit(hit, hit.typeWhy), error: 'Refused: this was called with intent "navigate" but that field is not a search or filter box (see why below), so typing there enters data. Call it again with intent "change" and a ticket.' };
+    }
+    const changed = pinMismatch(t, hit);
+    if (changed) return changed;
+    const guard = await guardAndRecheck({ send, sessions }, t.pt, hit);
+    if (guard.error) return { ok: false, hit: hitSummary(hit), error: guard.error };
+    let started = false;
+    let typed = false;
+    let d = {};
+    let guarded = true;
+    const unguard = async () => {
+      if (!guarded) return;
+      guarded = false;
+      d = await readGuard(send, hit);
+    };
+    try {
+      await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+      started = true;
+      await sendClick(send, t.pt.x, t.pt.y);
+      await unguard();
+      // Typing goes wherever the keyboard focus is, so it goes in only when
+      // the click reached the field and the focus is in it, in a frame that
+      // has the focus: a click the browser routed into another frame leaves
+      // this frame's activeElement as it was, but takes the focus with it.
+      const focus = d.got
+        ? await send('Runtime.callFunctionOn', { objectId: hit._objectId, functionDeclaration: POINT_HAS_FOCUS, returnByValue: true }, hit._sid)
+        : null;
+      if (!(focus && focus.result && focus.result.value === true)) {
+        return { ok: false, sent: true, hit: hitSummary(hit), error: 'The click did not put the cursor in that field, so nothing was typed. Look at the attached screenshot before trying again.' };
+      }
+      typed = true;
+      if (a.append !== true) await sendKey(send, SELECT_ALL);
+      if (a.text) await send('Input.insertText', { text: String(a.text) });
+      if (key) await sendKey(send, key);
+    } catch (e) {
+      return started
+        ? { ok: false, sent: true, hit: hitSummary(hit), error: (typed ? 'The page stopped answering while typing, so the field may hold part of the text.' : 'The page stopped answering after the click, so nothing was typed.') + ' Look at the attached screenshot before trying again.' }
+        : { ok: false, hit: hitSummary(hit), error: 'The page did not answer, so nothing was sent: ' + e.message };
+    } finally {
+      await unguard();
+      await send('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {});
+    }
+    return { ok: true, hit: hitSummary(hit) };
+  });
+  return afterPointer(t.rec, profileId, out);
 }
 
 // ---------------------------------------------------------------- shortcuts
@@ -4657,6 +5388,10 @@ async function deleteProfile(profileId) {
   // profile leaves no durable, DPAPI-decryptable credential on disk - the dialog
   // promises a permanent clear, and these tokens mint access without the cookie.
   graphAuth.clear(profileId);
+  // And its AWS Identity Center token, which AWS is asked to end.
+  if (awsSso) awsSso.signOut(profileId).catch(() => {});
+  // And its gcloud sign-in folder, whose credentials gcloud is asked to revoke.
+  if (gcloud) gcloud.signOut({ id: profileId }).catch(() => {});
   // The same promise covers the profile's private Azure CLI home, where az
   // keeps its own token cache for the client's Azure.
   if (azureCli.removeConfig(profile, app.getPath('userData')) === false) {
@@ -4668,6 +5403,14 @@ async function deleteProfile(profileId) {
   if (terminals.removeTerminalAzureDir(app.getPath('userData'), profileId) === false) {
     diag('profile terminal Azure CLI data clear failed: the folder could not be removed.');
   }
+  // And its AWS and Google Cloud CLI folders (src/cloud-cli-env.js), its
+  // agents' and its terminals', with anything an aws or gcloud sign-in left there.
+  if (cloudCliEnv.removeProfileDirs(app.getPath('userData'), profileId, fs) === false) {
+    diag('profile AWS and Google Cloud CLI data clear failed: the folder could not be removed.');
+  }
+  // The assistant makes each folder once per run; a profile made again under
+  // the same id (a Center's fixed id) must have its folders made again.
+  if (assistant) assistant._cloudDirsMade.clear();
   // Its assistant working notes (src/notes.js) go too: the agent's own lines
   // about working on this profile, which the permanent clear covers and which
   // are read into no other profile's prompt. The conversations are kept, as
@@ -4726,11 +5469,162 @@ function phoneLocate(profileId, history) {
   return { ...c, ...where, engine: silos.get(store, profile).engine || 'claude', profileName: profile.name };
 }
 
+// The AWS Identity Center sign-in page for one profile (src/aws-sso.js): a
+// window in the PROFILE'S OWN partition, so the sign-in AWS asks for (and any
+// identity provider it hands over to) is that profile's session, never the
+// operator's own browser or another profile's. Sandboxed with no Node, and no
+// popups: the page only has to take an approval. Returns what signIn needs:
+// { closed, close }.
+function openAwsVerification(profileId, uri) {
+  const page = new BrowserWindow({
+    parent: win && !win.isDestroyed() ? win : undefined,
+    width: 520,
+    height: 700,
+    title: 'Sign in to AWS',
+    autoHideMenuBar: true,
+    webPreferences: { partition: partitionFor(profileId), nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const closed = new Promise((resolve) => page.on('closed', resolve));
+  page.loadURL(uri).catch(() => {});
+  return { closed, close: () => { try { if (!page.isDestroyed()) page.destroy(); } catch { /* gone */ } } };
+}
+
+// Signs an AWS profile in from its profile menu. Only an AWS tenant profile;
+// the answer is { ok, error? } with a fixed message, and the menu redraws from
+// the state push either way.
+async function awsSignInFor(profileId) {
+  const profile = store.data.profiles.find((p) => p.id === profileId);
+  if (!awsSso || !profile || profile.kind || profile.cloud !== 'aws') return { ok: false, error: 'That is not an AWS profile.' };
+  const run = awsSso.signIn(profile, { openVerification: (uri) => openAwsVerification(profile.id, uri) });
+  pushState();
+  try {
+    const r = await run;
+    return { ok: true, persisted: r.persisted };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'The AWS sign-in failed.' };
+  } finally {
+    pushState();
+  }
+}
+
+// Google's sign-in page for one Google Cloud profile (src/gcloud-signin.js),
+// in the PROFILE'S OWN partition, sandboxed, with no popups, as the AWS page
+// is. The code Google hands back for gcloud is read from the address of its
+// code page (gcloudSignin.AUTHCODE_HOST) as the window is sent there, and the
+// window is closed by signIn once gcloud has it. Only that host's code, with
+// the same state as gcloud's link, is read (gcloudSignin.codeFromRedirect);
+// every other page is ordinary sign-in browsing in the profile's session.
+function openGcpPage(profileId, link, onCode) {
+  const page = new BrowserWindow({
+    parent: win && !win.isDestroyed() ? win : undefined,
+    width: 520,
+    height: 700,
+    title: 'Sign in to Google Cloud',
+    autoHideMenuBar: true,
+    webPreferences: { partition: partitionFor(profileId), nodeIntegration: false, contextIsolation: true, sandbox: true },
+  });
+  page.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  let handed = false;
+  const look = (url) => {
+    if (handed) return;
+    const code = gcloudSignin.codeFromRedirect(url, link);
+    if (!code) return;
+    handed = true;
+    onCode(code);
+  };
+  page.webContents.on('will-redirect', (_e, url) => look(url));
+  page.webContents.on('will-navigate', (_e, url) => look(url));
+  page.webContents.on('did-navigate', (_e, url) => look(url));
+  const closed = new Promise((resolve) => page.on('closed', resolve));
+  page.loadURL(link).catch(() => {});
+  return { closed, close: () => { try { if (!page.isDestroyed()) page.destroy(); } catch { /* gone */ } } };
+}
+
+async function gcpSignInFor(profileId) {
+  const profile = store.data.profiles.find((p) => p.id === profileId);
+  if (!gcloud || !profile || profile.kind || profile.cloud !== 'gcp') return { ok: false, error: 'That is not a Google Cloud profile.' };
+  gcloudLocate(true);
+  const run = gcloud.signIn(profile, { openPage: (link, onCode) => openGcpPage(profile.id, link, onCode) });
+  pushState();
+  try {
+    const r = await run;
+    return { ok: true, account: r.account };
+  } catch (err) {
+    return { ok: false, error: (err && err.message) || 'The Google Cloud sign-in failed.' };
+  } finally {
+    pushState();
+  }
+}
+
+async function gcpSignOutFor(profileId) {
+  const profile = store.data.profiles.find((p) => p.id === profileId);
+  if (!gcloud || !profile || profile.kind || profile.cloud !== 'gcp') return { ok: false, error: 'That is not a Google Cloud profile.' };
+  // Pushed as soon as the account is dropped (signOut does that before its
+  // revoke), so the menu says "Signing out" at once, and again when done.
+  const done = gcloud.signOut(profile);
+  pushState();
+  await done;
+  pushState();
+  return { ok: true };
+}
+
+// Which account each Google Cloud profile's folder holds, read once after
+// launch (one gcloud call each, one at a time, behind the window). Only for a
+// profile whose folder exists, so a launch with no Google Cloud sign-in runs
+// no gcloud at all.
+async function refreshGcloudStatus() {
+  if (!gcloud || !gcloudLocate()) return;
+  for (const profile of store.data.profiles.filter((p) => p.cloud === 'gcp' && !p.kind)) {
+    const dir = gcloudSignin.signinDir(app.getPath('userData'), profile.id);
+    if (dir && fs.existsSync(dir)) await gcloud.refresh(profile);
+  }
+  pushState();
+}
+
+async function awsSignOutFor(profileId) {
+  const profile = store.data.profiles.find((p) => p.id === profileId);
+  if (!awsSso || !profile || profile.kind || profile.cloud !== 'aws') return { ok: false, error: 'That is not an AWS profile.' };
+  await awsSso.signOut(profile.id);
+  pushState();
+  return { ok: true };
+}
+
+// Tells the operator, once per store, that their own AWS or Google Cloud
+// credentials are on this computer and what the assistants' guard over them
+// does (src/operator-stores.js). Not shown to a throwaway copy
+// (FLIGHTDECK_DEV_ROOT, which npm run smoke uses): a dialog there would sit
+// over the window the smoke test drives, and the stores it would name are the
+// developer's, not that copy's.
+function noticeOperatorStores() {
+  if (process.env.FLIGHTDECK_DEV_ROOT) return;
+  const { stores } = operatorStores.present(process.env, fs);
+  const { tell, remember } = operatorStores.noticeDecision(store.data.operatorStoreNotice, stores.map((s) => s.id));
+  // A store is remembered as told only once the dialog has been shown: one
+  // that failed, or had no window to show in, is told again next launch.
+  const keep = (ids) => {
+    if (JSON.stringify(ids) === JSON.stringify(store.data.operatorStoreNotice || [])) return;
+    store.data.operatorStoreNotice = ids;
+    store.save();
+  };
+  const untold = remember.filter((id) => !tell.includes(id));
+  if (!tell.length || !win || win.isDestroyed()) return keep(untold);
+  keep(untold);
+  dialog.showMessageBox(win, {
+    type: 'warning',
+    title: 'Your own cloud credentials',
+    message: 'Your own AWS or Google Cloud credentials are on this computer',
+    detail: operatorStores.noticeText(stores.filter((s) => tell.includes(s.id))),
+  }).then(() => keep(remember)).catch(() => {});
+}
+
 // Whether tenant data from a government cloud can be in the chat, so the
 // switch says it would be stored in claude.ai too. The workspace views read
 // across every project, so they count when any tenant profile does.
 function phoneGov(profile) {
-  const gov = (p) => !!p && !!p.cloud && p.cloud !== 'commercial';
+  // isGovCloud rather than "not Commercial", so an AWS or Google Cloud profile
+  // is not described as holding government tenant data.
+  const gov = (p) => !!p && !!p.cloud && isGovCloud(p.cloud);
   return profile.kind ? (store.data.profiles || []).some((p) => p && !p.kind && gov(p)) : gov(profile);
 }
 
@@ -5011,18 +5905,30 @@ async function captureConfig(profile, { allowInteractive = false } = {}) {
 
 // ---------------------------------------------------------------- fleet drift
 
+// How many directory roles' member lists the drift sweep reads at once.
+const DRIFT_ROLE_MEMBER_CONCURRENCY = 4;
+// The most the whole sweep may spend waiting out Graph throttling, across
+// every tenant and read. The scheduler stops a sweep at 10 minutes, and a
+// stopped sweep saves nothing for ANY tenant, so one heavily throttled tenant
+// must not be able to wait the rest out. Past this, a throttled read is
+// "unknown", as before the retry existed.
+const DRIFT_THROTTLE_BUDGET_MS = 3 * 60 * 1000;
+
 // signal: an AbortSignal from the scheduler, aborted when the sweep has run
 // past its time. The Graph reads already in flight cannot be called back, but
 // the sweep stops at the next tenant, and a sweep that was stopped saves no run
 // and files no ticket: the scheduler has moved on, and a late finish would
 // otherwise file tickets while the next background run is going.
+
 async function runDriftSweep({ fileTickets = false, signal = null } = {}) {
   const stopped = () => !!(signal && signal.aborted);
   if (!graphClient) return { error: 'Graph is not available.' };
   const bl = baseline.loadBaseline(tickets ? tickets.repoPath() : null);
   const pr = pricing.loadPrices(tickets ? tickets.repoPath() : null);
-  const profiles = store.data.profiles.filter((p) => !p.kind);
+  const profiles = microsoftTenantProfiles();
   const out = [];
+  // Shared by every read in this sweep (see DRIFT_THROTTLE_BUDGET_MS).
+  const throttleBudget = { ms: DRIFT_THROTTLE_BUDGET_MS };
   for (const p of profiles) {
     if (stopped()) return { error: 'The drift sweep was stopped because it ran too long.' };
     // Every read is independently optional. A profile that has never been
@@ -5049,7 +5955,11 @@ async function runDriftSweep({ fileTickets = false, signal = null } = {}) {
     // truncated: true, which baseline.js treats as a sample.
     const get = async (path, opts, scope, maxPages) => {
       try {
-        const q = { ...(opts || {}), allowInteractive: false };
+        // A throttled read (429) is waited out and tried again, within a cap
+        // and the sweep's shared budget (GraphClient.request retryThrottle),
+        // instead of becoming a silent "unknown". The sweep's stop signal
+        // ends a wait at once.
+        const q = { ...(opts || {}), allowInteractive: false, retryThrottle: { signal, budget: throttleBudget } };
         const r = maxPages
           ? await graphClient.requestAll(p, path, q, { maxPages })
           : await graphClient.request(p, 'GET', path, q);
@@ -5088,12 +5998,15 @@ async function runDriftSweep({ fileTickets = false, signal = null } = {}) {
       const roles = await get('/directoryRoles', {}, 'RoleManagement.Read.Directory', 50);
       const rows = baseline.list(roles);
       if (!rows) return roles;
-      const withMembers = await Promise.all(rows.map(async (role) => {
+      // A few roles at a time, not every role at once: a tenant has dozens of
+      // directory roles, and asking for all their members together is what
+      // spends the tenant's Graph budget and draws the 429s.
+      const withMembers = await mapLimit(rows, DRIFT_ROLE_MEMBER_CONCURRENCY, async (role) => {
         if (!role || !role.id) return role;
         const m = await get('/directoryRoles/' + encodeURIComponent(role.id) + '/members', {}, 'RoleManagement.Read.Directory', 50);
         const members = baseline.list(m);
         return members && !m.truncated ? { ...role, members } : role;
-      }));
+      });
       return { value: withMembers };
     };
     if (signedIn) {
@@ -5312,6 +6225,8 @@ function wireIpc() {
   wireProfileIpc({
     ipcMain, fromMainWindow, store, vault, shell, pushState,
     signInStatus, noticeSignIn, signOutConnection, switchConnectionAccount,
+    awsSignIn: awsSignInFor, awsSignOut: awsSignOutFor,
+    gcpSignIn: gcpSignInFor, gcpSignOut: gcpSignOutFor,
     ensureProfileWorkspace, ensureProfileProject, setAutofillNotice, restoreProfileTabs, showActiveView, activeViewRec,
     showMessageBox: (opts) => dialog.showMessageBox(win, opts),
     diag: appendDiag,
@@ -5322,6 +6237,7 @@ function wireIpc() {
     ipcMain, fromMainWindow, shell, filesPanel,
     activeProfile: () => store.activeProfile(),
     onPanelChange: () => { showActiveView(); pushState(); },
+    onProfileChange: () => { store.save(); pushState(); },
   });
 
   // ---- assistant ----
@@ -5796,7 +6712,10 @@ function wireIpc() {
       title: 'Microsoft Dev Console Assistant',
       backgroundColor: '#0f1216',
       autoHideMenuBar: true,
-      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false },
+      // sandbox is Electron's default since 20, stated so that this window,
+      // which renders agent-written text through the same preload as the main
+      // window, never depends on a default (tests/unit/invariants.test.js).
+      webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
     });
     asstWin.setMenuBarVisibility(false);
     asstWin.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query: { view: 'assistant' } });
@@ -6660,6 +7579,25 @@ app.whenReady().then(() => {
   // A confirmed account's UPN is recorded, so a mailbox connected before UPNs
   // were kept gains one the next time any of its sign-ins succeeds.
   const { verifyMailboxAccount, recordConfirmedUpn } = require('./mailbox-auth');
+  // AWS Identity Center sign-in. Its records are read from disk (and
+  // decrypted) behind the window, and the profile menu catches up when they
+  // arrive. The file is under userData, beside the Microsoft tokens.
+  awsSso = new AwsSso({
+    fetch: (url, init) => fetch(url, init),
+    store: createAwsSsoStore({ file: path.join(app.getPath('userData'), 'aws-sso.json'), box: secretBox(), fs, write: writeFileAtomicSync }),
+  });
+  awsSso.load().then(() => pushState()).catch(() => {});
+  // Google Cloud sign-in through the operator's gcloud, one folder per profile.
+  // Every call runs with a fixed argument list (see src/gcloud-signin.js).
+  gcloud = new gcloudSignin.GcloudSignIn({
+    command: () => gcloudLocate(),
+    run: (file, args, { env, timeout }) => new Promise((resolve) => {
+      execFile(file, args, { env, timeout, windowsHide: true, maxBuffer: 1024 * 1024 }, (err, stdout) => resolve({ code: err ? (typeof err.code === 'number' ? err.code : 1) : 0, stdout: String(stdout || '') }));
+    }),
+    spawn: (file, args, { env }) => spawn(file, args, { env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] }),
+    removeDir: (dir) => fs.rmSync(dir, { recursive: true, force: true }),
+    userDataDir: app.getPath('userData'),
+  });
   graphAuth = new GraphAuth({
     persistPath: path.join(app.getPath('userData'), 'flightdeck-tokens.json'),
     verifyAccount: verifyMailboxAccount,
@@ -6691,7 +7629,19 @@ app.whenReady().then(() => {
   // profile), so the entries are already checked and waiting.
   graphAuth.setApps(localPortals.allApiApps(localEntries));
   graphClient = new GraphClient(graphAuth);
-  psBridge = new PowerShellBridge({ auth: graphAuth, store, cloudName });
+  // A session's environment is the one the agent's other tools get for the
+  // profile, asked for when the session starts (the assistant exists by then).
+  // No assistant, or no such profile, is no environment, which the bridge
+  // refuses rather than starting PowerShell with the operator's own.
+  psBridge = new PowerShellBridge({
+    auth: graphAuth,
+    store,
+    cloudName,
+    envFor: (profileId) => {
+      const profile = store.data.profiles.find((p) => p.id === profileId);
+      return assistant && profile ? assistant._profileProcessEnv(profile) : null;
+    },
+  });
   playbooks = new Playbooks({
     repoDir: path.join(DATA_ROOT, 'Playbooks'),
     builtinDir: path.join(__dirname, '..', 'playbooks'),
@@ -6731,6 +7681,13 @@ app.whenReady().then(() => {
     for (const f of made.failed) diag('ticket project init failed:', f.error);
   }
   assistant = new Assistant({
+    // The AWS and Google Cloud read tools' credentials, from the sign-ins
+    // (src/aws-sso.js, src/gcloud-signin.js). Each throws a fixed sentence
+    // when the profile is not signed in.
+    cloudCredentials: {
+      aws: (profile) => awsSso.credentials(profile),
+      gcp: (profile) => gcloud.accessToken(profile),
+    },
     auth: graphAuth,
     graph: graphClient,
     ps: psBridge,
@@ -6768,6 +7725,9 @@ app.whenReady().then(() => {
       click: portalClick,
       type: portalType,
       scroll: portalScroll,
+      clickAt: portalClickAt,
+      typeAt: portalTypeAt,
+      peekAt: portalPeekAt,
     },
     // Tenant configuration snapshots. All reads, so the agent may take one
     // unattended; it is the rollback point a later change is measured against.
@@ -6842,7 +7802,9 @@ app.whenReady().then(() => {
     // a run on an agent that holds none of them. The scheduler cannot work this
     // out itself, since it has no view of profile kinds, and it defaults to
     // sweeping nothing rather than guessing.
-    sweepProfiles: () => store.data.profiles.filter((p) => !p.kind).map((p) => p.id),
+    // Microsoft tenant profiles only: an AWS or Google Cloud profile has no
+    // Message Center and none of the intake tools.
+    sweepProfiles: () => microsoftTenantProfiles().map((p) => p.id),
     accountingProfiles: accountingAppProfileIds,
     accountingScheduleFile: path.join(app.getPath('userData'), 'accounting-schedule.json'),
     // The daily fleet posture reading. fileTickets is the difference between
@@ -6939,6 +7901,8 @@ app.whenReady().then(() => {
       // and runs no wsl.exe (src/terminals.js warm).
       step('terminals', () => { if (terminals.panelView(store).open) profileTerminals.warm(); });
       step('playbooks', () => { playbooks.seed(); playbooksChanged(); });
+      step('operator stores', noticeOperatorStores);
+      step('gcloud status', () => { refreshGcloudStatus().catch((err) => appendDiag('gcloud status failed: ' + oneLine((err && err.message) || err, 200))); });
       // A crash mid-run must not leave a ticket checked out forever.
       let released = !!ticketRepoError;
       step('stale claims', () => {

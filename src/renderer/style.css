@@ -354,7 +354,7 @@ button { font-family: inherit; cursor: pointer; }
 #tk-d-billing label, #tk-d-portal label { display: flex; flex-direction: column; gap: 4px; min-width: 125px; flex: 1 1 135px; color: var(--fg-mute); font-size: 12px; }
 #tk-d-billing input, #tk-d-billing select, #tk-d-portal input { width: 100%; min-width: 0; height: 32px; background: var(--panel); color: var(--fg); border: 1px solid var(--edge); padding: 0 7px; font: inherit; }
 #tk-d-billing button, #tk-d-portal button { height: 32px; }
-#tk-d-billing[hidden], #tk-d-portal[hidden], .tk-d-time[hidden], #f-accounting-group[hidden] { display: none; }
+#tk-d-billing[hidden], #tk-d-portal[hidden], .tk-d-time[hidden], #f-accounting-group[hidden], #f-signin-group[hidden], #f-aws-group[hidden], #f-gcp-group[hidden] { display: none; }
 /* Start/Stop for a model server on this computer, beside the accounts gear. */
 .local-power { height: 26px; padding: 0 9px; margin-left: 6px; border: 1px solid var(--edge); background: var(--panel); color: var(--fg); font: inherit; font-size: 12px; white-space: nowrap; }
 .local-power[hidden] { display: none; }
@@ -963,6 +963,9 @@ body:not(.popout):has(> #assistant:not([hidden])) #stage { right: var(--panel-w)
    (renderer/service-health.js). Down and degraded services are listed;
    the operational ones fold under a count. */
 #svc-health { background: var(--panel-2); border: 1px solid var(--edge); border-radius: 8px; padding: 14px 16px; margin: 0 0 28px; display: flex; flex-direction: column; gap: 10px; }
+/* display: flex above beats the hidden attribute, which left GCC High's
+   section on every other cloud's home screen once GCC High had been shown. */
+#svc-health[hidden] { display: none; }
 .sh-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px 16px; }
 .sh-title { font-family: var(--disp); font-weight: 600; font-size: 15px; }
 .sh-sub { color: var(--fg-mute); font-size: 12.5px; margin-top: 2px; }
@@ -1960,6 +1963,39 @@ body.popout #asst-attachments { max-width: 1140px; margin-left: auto; margin-rig
 .tree-icon { flex: none; opacity: 0.85; }
 .tree-name { overflow: hidden; text-overflow: ellipsis; }
 .tree-empty { color: var(--fg-mute); font-size: 12px; padding: 4px 12px; }
+
+/* Named project files (src/project-files.js): the list above the tree, the
+   naming form, and a file row's right-click menu. */
+.named-files { padding: 6px 4px 2px; border-bottom: 1px solid var(--edge); font-size: 13px; }
+.nf-head { color: var(--fg-mute); font-size: 11px; text-transform: uppercase; letter-spacing: 0.04em; padding: 0 6px 4px; }
+.nf-row { display: flex; align-items: center; gap: 2px; }
+.nf-open {
+  flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 6px;
+  border: none; background: transparent; color: var(--fg); text-align: left;
+  padding: 3px 6px; border-radius: 4px; cursor: pointer; font-family: var(--body); font-size: 13px;
+}
+.nf-open:hover:not(:disabled) { background: var(--panel-3); }
+.nf-open:disabled { cursor: default; }
+.nf-name { font-weight: 600; white-space: nowrap; }
+.nf-sub { color: var(--fg-mute); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nf-row.gone .nf-name { color: var(--fg-mute); text-decoration: line-through; }
+.nf-x { flex: none; border: none; background: transparent; color: var(--fg-mute); cursor: pointer; padding: 0 6px; border-radius: 4px; }
+.nf-x:hover { color: var(--danger); background: var(--panel-3); }
+.name-file-form { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border-bottom: 1px solid var(--edge); font-size: 13px; }
+.name-file-form .nf-title { color: var(--fg); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name-file-form input { background: var(--panel-2); color: var(--fg); border: 1px solid var(--edge); border-radius: 4px; padding: 4px 6px; font-family: var(--body); font-size: 13px; }
+.name-file-form .nf-error { color: var(--danger); font-size: 12px; }
+.name-file-form .nf-error:empty { display: none; }
+.nf-buttons { display: flex; gap: 6px; justify-content: flex-end; }
+.nf-buttons button { border: 1px solid var(--edge); background: var(--panel-2); color: var(--fg); border-radius: 4px; padding: 3px 10px; cursor: pointer; font-family: var(--body); }
+.nf-buttons .nf-save { background: var(--primary); border-color: var(--primary); color: #fff; }
+.file-menu {
+  position: fixed; z-index: 1000; display: flex; flex-direction: column; min-width: 190px;
+  background: var(--panel-2); border: 1px solid var(--edge); border-radius: 6px; padding: 4px;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.35);
+}
+.file-menu button { border: none; background: transparent; color: var(--fg); text-align: left; padding: 5px 10px; border-radius: 4px; cursor: pointer; font-family: var(--body); font-size: 13px; }
+.file-menu button:hover, .file-menu button:focus { background: var(--panel-3); outline: none; }
 
 #viewer-backdrop {
   position: fixed;

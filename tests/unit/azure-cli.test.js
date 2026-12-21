@@ -30,7 +30,10 @@ test('terminals strip the same list the agents do', () => {
   assert.equal(terminals.AZURE_IDENTITY_VARS, azureCli.AZURE_IDENTITY_VARS);
   // A tenant profile's terminal is handed that profile's own az folder; the
   // operator's identity variables are dropped around it.
-  const base = { PATH: 'x', AZURE_CONFIG_DIR: 'C:\\data\\azure-cli\\p1', AZURE_CLIENT_SECRET: 'not-a-real-secret', AZURE_TENANT_ID: 'x' };
+  // The AWS and gcloud folders the base always carries (src/cloud-cli-env.js).
+  const base = { PATH: 'x', AZURE_CONFIG_DIR: 'C:\\data\\azure-cli\\p1', AZURE_CLIENT_SECRET: 'not-a-real-secret', AZURE_TENANT_ID: 'x',
+    AWS_CONFIG_FILE: 'C:\\data\\cloud-cli\\p1\\aws\\config', AWS_SHARED_CREDENTIALS_FILE: 'C:\\data\\cloud-cli\\p1\\aws\\credentials', CLOUDSDK_CONFIG: 'C:\\data\\cloud-cli\\p1\\gcloud',
+    GOOGLE_APPLICATION_CREDENTIALS: 'C:\\data\\cloud-cli\\p1\\gcloud\\application_default_credentials.json', BOTO_CONFIG: 'C:\\data\\cloud-cli\\p1\\gcloud\\boto' };
   const { env, error } = terminals.terminalEnv(base, {});
   assert.equal(error, undefined);
   assert.equal(env.PATH, 'x');

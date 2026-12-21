@@ -69,8 +69,13 @@ const CALENDAR_EDIT = 'calendarEdit';
 const ELEVATED_BASE = ['User.Read'];
 
 // Sign-in authority, Graph, ARM and Exchange per cloud: the shared table in
-// src/clouds.js. An unknown cloud signs in to commercial (cloudConfig below).
-const { CLOUD_ENDPOINTS, endpointsFor } = require('./clouds');
+// src/clouds.js. An unknown cloud signs in to commercial (cloudConfig below),
+// but an AWS or Google Cloud one is refused: see cloudConfig.
+const { CLOUD_ENDPOINTS, endpointsFor, isOtherProviderCloud } = require('./clouds');
+
+// What a Microsoft sign-in on an AWS or Google Cloud profile is told. Fixed
+// text, so nothing from the profile ends up in an error a caller may show.
+const OTHER_PROVIDER_MESSAGE = 'This profile is in an AWS or Google Cloud cloud, which has no Microsoft sign-in. Microsoft Graph, Azure, Exchange and PowerShell are not available on it.';
 
 // The profile id a token key belongs to. Keys are `${profileId}:${resource}:${clientId}`
 // (see _key); neither the resource name nor the client id holds a colon, so the
@@ -149,7 +154,9 @@ function authWindow({ profileId, url, visible, timeoutMs, catcher }) {
       height: 640,
       title: 'Connect to Microsoft',
       autoHideMenuBar: true,
-      webPreferences: { partition: partitionFor(profileId), nodeIntegration: false, contextIsolation: true },
+      // sandbox stated rather than left to Electron's default, like every other
+      // window and view the app creates (tests/unit/invariants.test.js).
+      webPreferences: { partition: partitionFor(profileId), nodeIntegration: false, contextIsolation: true, sandbox: true },
     });
     let settled = false;
     let timer = null;
@@ -611,7 +618,16 @@ class GraphAuth {
     return true;
   }
 
+  // The Microsoft endpoints of a cloud. An id this build does not know signs in
+  // to Commercial, as it always has, but an AWS or Google Cloud cloud THROWS:
+  // falling back would open a Commercial Microsoft sign-in in an AWS profile's
+  // session and mint a token for whatever Microsoft account answered, so a
+  // Graph call made on that profile would reach a tenant the profile does not
+  // stand for. Every token path (getToken, _authorize, _refresh,
+  // switchAccount, followSession) reaches its endpoints through here, so this
+  // one refusal covers them all; sessionAccount answers before it asks.
   cloudConfig(cloudId) {
+    if (isOtherProviderCloud(cloudId)) throw signInError('other-provider', OTHER_PROVIDER_MESSAGE);
     return endpointsFor(cloudId) || CLOUD_ENDPOINTS.commercial;
   }
 
@@ -806,6 +822,9 @@ class GraphAuth {
   // does not hold every mailbox's refresh. A fetch started silent-only is still
   // joined.
   async getToken(profile, { resource = 'graph', allowInteractive = true, joinInteractive = true } = {}) {
+    // Before the cache, so not even a token minted before a profile's cloud
+    // could change is handed out for an AWS or Google Cloud profile.
+    if (profile && isOtherProviderCloud(profile.cloud)) throw signInError('other-provider', OTHER_PROVIDER_MESSAGE);
     const now = Date.now();
     const key = this._key(profile.id, resource);
     const cached = this.cache.get(key);
@@ -1426,6 +1445,9 @@ class GraphAuth {
   async sessionAccount(profile, { hint = null } = {}) {
     const noAnswer = (error) => ({ upn: null, tenantId: null, error: error || 'no-answer' });
     if (!profile || !profile.id) return noAnswer('no-connection');
+    // An AWS or Google Cloud profile's session holds no Microsoft sign-in to
+    // ask about, and cloudConfig below would throw rather than answer.
+    if (isOtherProviderCloud(profile.cloud)) return noAnswer('other-provider');
     // The operator signed this connection out. Asking its session who it is
     // would be the first half of signing it back in behind their back.
     if (this.signedOut.has(profile.id)) return noAnswer('signed-out');

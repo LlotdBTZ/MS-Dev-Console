@@ -14,8 +14,9 @@
 // endpointsFor returns null for anything not listed, and each caller applies
 // its own rule to that null.
 //
-// The clouds listed here must be exactly the clouds portals.js offers;
-// tests/unit/invariants.test.js holds the two together.
+// The clouds listed here must be exactly the Microsoft clouds portals.js
+// offers; tests/unit/invariants.test.js holds the two together. AWS and GCP
+// are clouds too, but not Microsoft's: see OTHER_PROVIDER_CLOUDS below.
 'use strict';
 
 const CLOUD_ENDPOINTS = Object.freeze({
@@ -55,6 +56,39 @@ const CLOUD_ENDPOINTS = Object.freeze({
 // clouds.
 const STORAGE_RESOURCE = 'https://storage.azure.com/';
 
+// The clouds of other providers that Flightdeck offers, each with its
+// provider. They have no row in CLOUD_ENDPOINTS on purpose: none of the hosts
+// above belong to them, so endpointsFor answers null for them and every
+// Microsoft module applies its own rule for "not a Microsoft cloud". They are
+// listed here, rather than only in portals.js, so a module that must refuse
+// them (graph-auth.js, which falls back to Commercial for an id it does not
+// know) can tell "another provider's cloud" from "an id nobody knows" without
+// loading the portal catalog.
+//
+// The clouds listed here and in CLOUD_ENDPOINTS together must be exactly the
+// clouds portals.js offers; tests/unit/invariants.test.js holds them together.
+const OTHER_PROVIDER_CLOUDS = Object.freeze({
+  aws: 'aws',
+  gcp: 'gcp',
+});
+
+// Which provider runs a cloud: 'microsoft' for a cloud in CLOUD_ENDPOINTS,
+// 'aws' or 'gcp' for theirs, and null for an id that is not a listed cloud.
+function providerOf(cloudId) {
+  if (typeof cloudId !== 'string') return null;
+  if (Object.prototype.hasOwnProperty.call(CLOUD_ENDPOINTS, cloudId)) return 'microsoft';
+  if (Object.prototype.hasOwnProperty.call(OTHER_PROVIDER_CLOUDS, cloudId)) return OTHER_PROVIDER_CLOUDS[cloudId];
+  return null;
+}
+
+// Whether a cloud is one of another provider's, so nothing Microsoft may be
+// asked for it. An unknown id is NOT one: each Microsoft module keeps its own
+// rule for an id it does not know (see the note at the top of this file).
+function isOtherProviderCloud(cloudId) {
+  const p = providerOf(cloudId);
+  return p !== null && p !== 'microsoft';
+}
+
 // The endpoints of one cloud, or null for an id that is not a listed cloud.
 // An own-property check, so '__proto__' or 'constructor' is not a cloud.
 function endpointsFor(cloudId) {
@@ -78,4 +112,4 @@ function byCloud(field) {
   return cloudTable((c) => c[field]);
 }
 
-module.exports = { CLOUD_ENDPOINTS, STORAGE_RESOURCE, endpointsFor, byCloud, cloudTable };
+module.exports = { CLOUD_ENDPOINTS, OTHER_PROVIDER_CLOUDS, STORAGE_RESOURCE, endpointsFor, byCloud, cloudTable, providerOf, isOtherProviderCloud };

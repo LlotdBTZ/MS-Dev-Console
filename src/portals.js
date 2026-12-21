@@ -1,4 +1,4 @@
-// Portal catalog - data only. Every URL verified against official Microsoft
+// Portal catalog - data only. Every Microsoft URL verified against official Microsoft
 // Learn documentation (endpoint lists, US Government service descriptions)
 // on 2026-08-27 by an adversarial doc-check pass.
 // urlTemplate placeholders: {tenant} is the profile tenant name. {spo} is the
@@ -9,14 +9,26 @@
 // the signed-in tenant).
 'use strict';
 
+// provider says whose cloud it is (src/clouds.js providerOf gives the same
+// answer from the id alone). A profile in an 'aws' or 'gcp' cloud gets that
+// cloud's console pages and no Microsoft sign-in, Graph, ARM or PowerShell:
+// see isOtherProviderCloud and its callers. gov marks a government cloud,
+// whose tenant data the phone and subtask warnings treat as regulated.
 const CLOUDS = [
-  { id: 'commercial', name: 'Commercial', short: 'COM', login: 'login.microsoftonline.com', color: '#50a5ff' },
-  { id: 'gcchigh', name: 'GCC High', short: 'GCCH', login: 'login.microsoftonline.us', color: '#ffb93c' },
+  { id: 'commercial', name: 'Commercial', short: 'COM', provider: 'microsoft', gov: false, login: 'login.microsoftonline.com', color: '#50a5ff' },
+  { id: 'gcchigh', name: 'GCC High', short: 'GCCH', provider: 'microsoft', gov: true, login: 'login.microsoftonline.us', color: '#ffb93c' },
+  // The AWS commercial partition. GovCloud (US) is a separate partition with
+  // its own sign-in and console hosts, and would be a cloud of its own.
+  { id: 'aws', name: 'AWS', short: 'AWS', provider: 'aws', gov: false, login: 'signin.aws.amazon.com', color: '#e8743b' },
+  { id: 'gcp', name: 'Google Cloud', short: 'GCP', provider: 'gcp', gov: false, login: 'accounts.google.com', color: '#3ecf8e' },
 ];
 
 // Azure leads: it is the most-used workload here. Order within a category
 // follows each cloud's PORTALS array (Azure portal is listed before DevOps).
+// Console, Operations and Billing hold only AWS and Google Cloud pages; a
+// category with no portal in the cloud on screen is not drawn.
 const CATEGORY_ORDER = [
+  'Console',
   'Azure',
   'AI',
   'Microsoft 365',
@@ -24,7 +36,9 @@ const CATEGORY_ORDER = [
   'Endpoint & Devices',
   'Security',
   'Compliance',
+  'Operations',
   'Power Platform',
+  'Billing',
   'Other',
 ];
 
@@ -80,6 +94,35 @@ const PORTALS = {
     { id: 'power-automate-maker', name: 'Power Automate maker portal', url: 'https://make.high.powerautomate.us', category: 'Power Platform' },
     { id: 'copilot-studio', name: 'Copilot Studio', url: 'https://high.powerva.microsoft.us', category: 'Power Platform' },
     { id: 'power-bi', name: 'Power BI service', url: 'https://app.high.powerbigov.us', category: 'Power Platform' },
+    { id: 'browser', name: 'Web browser', url: 'about:blank', category: 'Other', browser: true },
+  ],
+  // AWS and Google Cloud console pages. Unlike the Microsoft lists above, these
+  // were NOT checked against the providers' documentation by a doc-check pass:
+  // they are the consoles' long-standing entry paths, and each should be
+  // opened once in a signed-in profile before anything relies on it. Every one
+  // is on the console's own host, so the AWS pages stay on
+  // console.aws.amazon.com (a region prefix such as us-east-1.console... is
+  // under it) and the Google pages on console.cloud.google.com.
+  aws: [
+    { id: 'aws-console', name: 'AWS Management Console', url: 'https://console.aws.amazon.com/console/home', category: 'Console' },
+    { id: 'aws-iam', name: 'IAM', url: 'https://console.aws.amazon.com/iam/home', category: 'Identity' },
+    { id: 'aws-identity-center', name: 'IAM Identity Center', url: 'https://console.aws.amazon.com/singlesignon/home', category: 'Identity' },
+    { id: 'aws-security-hub', name: 'Security Hub', url: 'https://console.aws.amazon.com/securityhub/home', category: 'Security' },
+    { id: 'aws-guardduty', name: 'GuardDuty', url: 'https://console.aws.amazon.com/guardduty/home', category: 'Security' },
+    { id: 'aws-cloudtrail', name: 'CloudTrail', url: 'https://console.aws.amazon.com/cloudtrail/home', category: 'Security' },
+    { id: 'aws-cloudwatch', name: 'CloudWatch', url: 'https://console.aws.amazon.com/cloudwatch/home', category: 'Operations' },
+    { id: 'aws-organizations', name: 'AWS Organizations', url: 'https://console.aws.amazon.com/organizations/v2/home', category: 'Operations' },
+    { id: 'aws-billing', name: 'Billing and Cost Management', url: 'https://console.aws.amazon.com/billing/home', category: 'Billing' },
+    { id: 'browser', name: 'Web browser', url: 'about:blank', category: 'Other', browser: true },
+  ],
+  gcp: [
+    { id: 'gcp-console', name: 'Google Cloud console', url: 'https://console.cloud.google.com/', category: 'Console' },
+    { id: 'gcp-iam', name: 'IAM', url: 'https://console.cloud.google.com/iam-admin/iam', category: 'Identity' },
+    { id: 'google-admin', name: 'Google Admin console', url: 'https://admin.google.com', category: 'Identity' },
+    { id: 'gcp-scc', name: 'Security Command Center', url: 'https://console.cloud.google.com/security/command-center', category: 'Security' },
+    { id: 'gcp-logging', name: 'Logs Explorer', url: 'https://console.cloud.google.com/logs/query', category: 'Operations' },
+    { id: 'gcp-resource-manager', name: 'Manage resources', url: 'https://console.cloud.google.com/cloud-resource-manager', category: 'Operations' },
+    { id: 'gcp-billing', name: 'Billing', url: 'https://console.cloud.google.com/billing', category: 'Billing' },
     { id: 'browser', name: 'Web browser', url: 'about:blank', category: 'Other', browser: true },
   ],
 };
@@ -155,8 +198,31 @@ const SHORT = {
   fabric: 'Fabric',
   'm365-lighthouse': 'Lighthouse',
   'partner-center': 'Partner Center',
+  'aws-console': 'Console',
+  'aws-iam': 'IAM',
+  'aws-identity-center': 'Identity Center',
+  'aws-security-hub': 'Security Hub',
+  'aws-guardduty': 'GuardDuty',
+  'aws-cloudtrail': 'CloudTrail',
+  'aws-cloudwatch': 'CloudWatch',
+  'aws-organizations': 'Organizations',
+  'aws-billing': 'Billing',
+  'gcp-console': 'Console',
+  'gcp-iam': 'IAM',
+  'google-admin': 'Google Admin',
+  'gcp-scc': 'Security Center',
+  'gcp-logging': 'Logs',
+  'gcp-resource-manager': 'Resources',
+  'gcp-billing': 'Billing',
   browser: 'Browser',
 };
+
+// Whether a cloud is a government cloud (see CLOUDS above). An unknown id is
+// treated as one, so a warning about regulated data errs towards being shown.
+function isGovCloud(cloudId) {
+  const c = CLOUDS.find((x) => x.id === cloudId);
+  return c ? c.gov === true : true;
+}
 
 function portalsForCloud(cloudId) {
   const list = PORTALS[cloudId] || [];
@@ -294,4 +360,4 @@ function isCatalogPortalHost(cloudId, url) {
   });
 }
 
-module.exports = { CLOUDS, PORTALS, CATEGORY_ORDER, portalsForCloud, findPortal, mediaHosts, trustedHosts, otherCloudOf, isCatalogPortalHost, applyLocalPortals, builtinIds };
+module.exports = { CLOUDS, PORTALS, CATEGORY_ORDER, isGovCloud, portalsForCloud, findPortal, mediaHosts, trustedHosts, otherCloudOf, isCatalogPortalHost, applyLocalPortals, builtinIds };

@@ -22,7 +22,11 @@ function setup({ vaultThrows = false } = {}) {
     data: {
       activeCloud: 'commercial',
       activeProfileByCloud: { commercial: 'p1' },
-      profiles: [{ id: 'p1', name: 'Test', cloud: 'commercial', tenant: 'contoso', username: '', autofill: true, accountingClientId: 42, workspace: 'W' }],
+      profiles: [
+        { id: 'p1', name: 'Test', cloud: 'commercial', tenant: 'contoso', username: '', autofill: true, accountingClientId: 42, workspace: 'W' },
+        { id: 'pa', name: 'Contoso AWS', cloud: 'aws', tenant: '', username: '', autofill: true, workspace: 'WA', awsStartUrl: 'https://contoso.awsapps.com/start', awsSsoRegion: 'us-east-1' },
+        { id: 'pg', name: 'Contoso GCP', cloud: 'gcp', tenant: '', username: '', autofill: true, workspace: 'WG', gcpProject: 'contoso-prod' },
+      ],
     },
     saves: 0,
     save() { this.saves++; },
@@ -46,6 +50,10 @@ function setup({ vaultThrows = false } = {}) {
     noticeSignIn: rec('noticeSignIn'),
     signOutConnection: rec('signOutConnection', { ok: true }),
     switchConnectionAccount: rec('switchConnectionAccount', { ok: true }),
+    awsSignIn: rec('awsSignIn', { ok: true }),
+    awsSignOut: rec('awsSignOut', { ok: true }),
+    gcpSignIn: rec('gcpSignIn', { ok: true }),
+    gcpSignOut: rec('gcpSignOut', { ok: true }),
     ensureProfileWorkspace: rec('ensureProfileWorkspace'),
     ensureProfileProject: rec('ensureProfileProject'),
     setAutofillNotice: rec('setAutofillNotice', true),
@@ -63,7 +71,7 @@ test('the popout is refused on every channel', async () => {
   const { handlers, calls, store, pushes, setView } = setup();
   let filled = 0;
   setView({ manualFill: () => { filled++; } });
-  for (const ch of ['signin-status', 'signin-signout', 'signin-switch']) {
+  for (const ch of ['signin-status', 'signin-signout', 'signin-switch', 'aws-signin', 'aws-signout', 'gcp-signin', 'gcp-signout']) {
     assert.match((await handlers[ch](POPOUT, 'p1')).error, /main Microsoft Dev Console window/, ch);
   }
   assert.match((await handlers['profile-menu-set'](POPOUT, { order: [], hidden: [] })).error, /main Microsoft Dev Console window/);
@@ -171,4 +179,46 @@ test('a save with no argument is refused or ignored, never a throw in main', () 
   assert.doesNotThrow(() => handlers['profile-save'](MAIN, null));
   // Nothing named, so nothing existing was changed.
   assert.equal(store.data.profiles[0].tenant, 'contoso');
+});
+
+test('an AWS profile keeps valid Identity Center settings, and a bad one keeps its earlier value', async () => {
+  const { handlers, store, calls } = setup();
+  const aws = () => store.data.profiles.find((p) => p.id === 'pa');
+  await handlers['profile-save'](MAIN, { id: 'pa', name: 'Contoso AWS', tenant: '', username: '', awsStartUrl: ' https://fabrikam.awsapps.com/start/ ', awsSsoRegion: 'eu-west-1', awsAccountId: '123456789012', awsRoleName: 'ReadOnlyAccess' });
+  assert.equal(aws().awsStartUrl, 'https://fabrikam.awsapps.com/start');
+  assert.equal(aws().awsSsoRegion, 'eu-west-1');
+  assert.equal(aws().awsAccountId, '123456789012');
+  assert.equal(aws().awsRoleName, 'ReadOnlyAccess');
+  assert.equal(calls.filter((c) => c[0] === 'showMessageBox').length, 0);
+  await handlers['profile-save'](MAIN, { id: 'pa', name: 'Contoso AWS', tenant: '', username: '', awsStartUrl: 'https://evil.example/start', awsSsoRegion: 'us-gov-west-1', awsAccountId: '', awsRoleName: 'ReadOnlyAccess' });
+  assert.equal(aws().awsStartUrl, 'https://fabrikam.awsapps.com/start', 'a bad start URL keeps the old one');
+  assert.equal(aws().awsSsoRegion, 'eu-west-1', 'a bad region keeps the old one');
+  assert.equal(aws().awsAccountId, undefined, 'an empty field clears');
+  const warn = calls.find((c) => c[0] === 'showMessageBox');
+  assert.match(warn[1].detail, /access portal start URL, region/);
+  // A Microsoft profile never takes them.
+  await handlers['profile-save'](MAIN, { id: 'p1', name: 'Test', tenant: 'contoso', username: '', awsStartUrl: 'https://contoso.awsapps.com/start' });
+  assert.equal(store.data.profiles[0].awsStartUrl, undefined);
+});
+
+test('the AWS sign-in channels pass the profile id to main from the main window', async () => {
+  const { handlers, calls } = setup();
+  assert.deepEqual(await handlers['aws-signin'](MAIN, 'pa'), { ok: true });
+  assert.deepEqual(await handlers['aws-signout'](MAIN, 'pa'), { ok: true });
+  assert.deepEqual(calls.filter((c) => c[0].startsWith('aws')), [['awsSignIn', 'pa'], ['awsSignOut', 'pa']]);
+});
+
+test('a Google Cloud profile keeps a valid project ID, and a bad one keeps its earlier value', async () => {
+  const { handlers, store, calls } = setup();
+  const gcp = () => store.data.profiles.find((p) => p.id === 'pg');
+  await handlers['profile-save'](MAIN, { id: 'pg', name: 'Contoso GCP', tenant: '', username: '', gcpProject: ' fabrikam-shared ' });
+  assert.equal(gcp().gcpProject, 'fabrikam-shared');
+  await handlers['profile-save'](MAIN, { id: 'pg', name: 'Contoso GCP', tenant: '', username: '', gcpProject: 'Bad_Project; rm' });
+  assert.equal(gcp().gcpProject, 'fabrikam-shared');
+  assert.match(calls.find((c) => c[0] === 'showMessageBox')[1].message, /project ID was not saved/);
+  await handlers['profile-save'](MAIN, { id: 'p1', name: 'Test', tenant: 'contoso', username: '', gcpProject: 'contoso-prod' });
+  assert.equal(store.data.profiles[0].gcpProject, undefined, 'a Microsoft profile never takes it');
+  assert.deepEqual(await handlers['gcp-signin'](MAIN, 'pg'), { ok: true });
+  assert.deepEqual(await handlers['gcp-signout'](MAIN, 'pg'), { ok: true });
+  assert.deepEqual(calls.filter((c) => c[0].startsWith('gcp')), [['gcpSignIn', 'pg'], ['gcpSignOut', 'pg']]);
 });
