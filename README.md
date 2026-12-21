@@ -2,7 +2,7 @@
 
 A windowed desktop workspace for Microsoft admin portals across Commercial and GCC High clouds, plus AWS and Google Cloud consoles, with an embedded AI assistant per profile. It hosts every admin portal in one window, signs you in once per profile, keeps each customer tenant fully isolated, and puts an assistant (Claude, OpenAI Codex, or a model of your choice) next to every tenant that can act through Microsoft Graph, Azure Resource Manager, and Exchange PowerShell with your approval.
 
-This is a fork, shown in the app as **Microsoft Dev Console**, maintained by Joseph Muell. This public copy has the app's source; the maintainer's playbook library is not included, and the `playbooks` folder holds only a few format examples (see playbooks/README.md). The app is not made or endorsed by Microsoft.
+This is a fork, shown in the app as **Microsoft Dev Console**, maintained by Joseph Muell. Development happens in a private fork; this public copy is refreshed from it after each published release (the version is in `package.json`, the changes in CHANGELOG.md). It has the app's full source, but the maintainer's playbook library is not included: the `playbooks` folder holds only a few format examples (see playbooks/README.md). The app is not made or endorsed by Microsoft.
 
 Based on [Flightdeck](https://github.com/jadenentropex/flightdeck-releases) by Jaden Mickley, used under the MIT license. The original work and its copyright remain his; this fork's changes are listed in CHANGELOG.md and DEVELOPMENT.md.
 
@@ -160,7 +160,7 @@ The Dashboard can show your personal task tracker: a `TASKS.md` markdown file yo
 A cloud-neutral workspace, reached from the banner, for a versioned library of best-practice deployment and operations playbooks that the assistant can run against the current tenant.
 
 - Categorized, searchable library (Infra, Identity, Security, Governance, Endpoint, Monitoring, AI, Collaboration, Documentation). Selecting a playbook fills an editable directive you review before sending; the full guide is attached to the run.
-- Every deployment playbook ships a validated Terraform composition beside its guide: Azure Verified Modules where they exist, pinned to exact versions, with native resources where no module does. Each one takes a cloud setting that switches provider endpoints and default regions between Commercial and GCC High, so the same code serves both.
+- In the maintainer's library, every deployment playbook ships a validated Terraform composition beside its guide: Azure Verified Modules where they exist, pinned to exact versions, with native resources where no module does. Each one takes a cloud setting that switches provider endpoints and default regions between Commercial and GCC High, so the same code serves both.
 - Suites run an ordered program of playbooks end to end, completing and verifying each member before the next.
 - Always-on doctrine: every deployment follows Azure Landing Zone architecture and applies the Well-Architected Framework five pillars per workload, and integrates with existing infrastructure-as-code and live resources instead of greenfielding over an existing estate.
 - A real, user-visible repo at `Documents\Microsoft Dev Console\Playbooks`, seeded with built-in defaults that never overwrite your edits. Files a shipped playbook gains later are delivered into folders you already have.
@@ -208,7 +208,7 @@ SECURITY.md is the threat model: what is protected, from whom, the controls at e
 - Windows 10 or Windows 11, 64-bit.
 - For the AI assistant only, one of: a Claude subscription (the bundled Claude CLI, signed in once from inside the app), an OpenAI account for Codex, or a Custom API endpoint. The portals and the vault work without any of them. The phone link needs a claude.ai Pro or Max sign-in.
 - For Google Cloud profiles: the Google Cloud CLI (gcloud) installed on this PC.
-- For updates and the speech-to-text files: the GitHub CLI (`gh`) signed in as the account that owns this repository.
+- For updates: the GitHub CLI (`gh`) signed in as the account that owns the release repository (see Updates). A build from this public copy has no release feed until you point it at your own.
 - To run a playbook's Terraform composition: Terraform 1.9 or newer on your PATH. Everything else works without it.
 - Appropriate Microsoft admin roles in the tenants you manage. Flightdeck acts as the signed-in administrator; it never elevates your access.
 
@@ -247,6 +247,8 @@ sequenceDiagram
 
 ### Publishing a release
 
+This is how the maintainer releases from the private fork; the scripts name that repository (`GH_REPO` in scripts/release.js, scripts/signed-in-gate.js and scripts/vendor.js). To release from your own copy, change those and `FEED` in src/release-feed.js.
+
 Releases are built on GitHub's machines by the Release workflow (`.github/workflows/release.yml`), started by hand, and published only when asked. Nothing is published unless real agent turns passed on that exact commit.
 
 ```mermaid
@@ -269,12 +271,12 @@ gh workflow run release.yml --ref main -f publish=true  # and publish
 
 ## Build from source
 
-This repository is a fork whose source was extracted from the installed 3.6.0 app. The upstream test suite, release script and Terraform validation script were not recoverable; the fork has its own tests. Requires Node.js 22+ (CI uses 26) and, for the speech-to-text files, the GitHub CLI signed in as the repo's owner.
+This repository is a fork whose source was extracted from the installed 3.6.0 app. The upstream test suite, release script and Terraform validation script were not recoverable; the fork has its own tests. Requires Node.js 22+ (CI uses 26).
 
 ```
 npm install
 npx install-electron --no       # the Electron binary (npm install no longer fetches it)
-node scripts/vendor.js fetch    # speech-to-text files, checked against the app's pins
+node scripts/vendor.js verify   # speech-to-text files, checked against the app's pins (see below)
 npm start                       # run from source (data kept in %APPDATA%\Flightdeck-Dev)
 npm run check                   # syntax-check every file under src/ and tests/
 npm run lint                    # ESLint, correctness rules only
@@ -286,14 +288,27 @@ npm run pack                    # unpacked build in dist\win-unpacked
 npm run dist                    # NSIS installer in dist\
 ```
 
+### Speech-to-text files
+
+Voice input runs a local whisper.cpp engine whose files (about 69 MB) are not in git. `npm start` runs without them, with voice input unavailable, but an installed build refuses to start unless `vendor\whisper` holds exactly the pinned files. `node scripts/vendor.js fetch` downloads them from the maintainer's private repository, so with this public copy, put them together yourself:
+
+1. From whisper.cpp release [b5130](https://github.com/ggml-org/whisper.cpp/releases/tag/b5130), `whisper-bin-x64.zip`: `whisper-server.exe` and the whisper and ggml DLLs listed in `ENGINE_DLLS` in src/voice-engine.js.
+2. From the Microsoft Visual C++ redistributable 14.44.35211.0 (x64): `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` and `vcomp140.dll`.
+3. The model [`ggml-base.en-q5_1.bin`](https://huggingface.co/ggerganov/whisper.cpp/blob/main/ggml-base.en-q5_1.bin).
+4. A `manifest.json` beside them: `{ "files": { "<file name>": { "sha256": "<hash>" }, ... } }`, one entry per file.
+
+Put nothing else in the folder. Every file has to match its size and SHA-256 in `PINS` in src/voice-engine.js; `node scripts/vendor.js verify` checks them all, as the app does at every launch.
+
 DEVELOPMENT.md has the full setup, the VS Code debug configurations, and how the dev copy is kept apart from an installed Flightdeck.
 
 ## How changes ship
 
+In the private fork, where development happens:
+
 - Every change is made on its own branch and merged to `main` through a pull request, after a code review.
 - Each pull request runs the PR check on Windows: syntax, lint, unit tests, an advisory audit of the packages that ship, and npm registry signatures. Docs-only changes skip it.
-- Dependencies are pinned to exact versions. Dependabot opens weekly, grouped update PRs (and reports new advisories), each waiting 7 days after a release before it is proposed. Agent SDK minors and every major come on their own.
-- Every GitHub Action is pinned to a commit, workflows run with read-only tokens, and gitleaks hooks on the maintainer's machine block secrets before a commit or push.
+- Dependencies are pinned to exact versions. Dependabot opens weekly, grouped update PRs (and reports new advisories), each waiting 7 days after a release before it is proposed. Agent SDK minors and every major come on their own. This public copy has no Dependabot of its own: updated dependencies arrive with each refresh.
+- Every GitHub Action is pinned to a commit, workflows run with read-only tokens, gitleaks hooks on the maintainer's machine block secrets before a commit or push, and a gitleaks workflow scans every push to main and every PR (here too).
 - Releases are built in CI and gated as described in Publishing a release. Design decisions and their reasons are logged in docs/DECISIONS.md; the backlog is kept in the private fork.
 
 ## License
