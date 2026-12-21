@@ -80,11 +80,8 @@ Every change is tracked in git and pushed, so nothing lives only in a working tr
   docs/SIGNED-IN-CHECKLIST.md. While P1 live checks are open, say so before starting a
   new feature and suggest clearing them first; the operator decides.
 - A bad release: follow docs/ROLLBACK.md. Pulling a release is outward-facing, so ask first.
-- Dependabot opens weekly grouped PRs (`.github/dependabot.yml`). Read the
-  release notes and the PR check before merging. Agent SDK and electron PRs
-  need `npm run smoke:signed-in` before the next release (electron ones also a
-  packed build's fuses read back), and majors, or an agent SDK's 0.x minor, are
-  a deliberate upgrade on their own branch, not a merge as-is.
+- Dependency updates arrive with each public copy; Dependabot runs in the
+  private fork, not here.
 - After a branch is merged (and its branches deleted), remind the operator to run
   `/clear` before starting the next piece of work. Everything worth keeping is by
   then in git, the backlog and memory, and carrying a finished branch's session into
