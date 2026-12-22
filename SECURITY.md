@@ -135,6 +135,13 @@ guarded, not isolated (D: The operator's own cloud stores are guarded).
 - Screen capture is refused for every page; the microphone only for the app
   page with voice on, or remote-desktop hosts (`src/media-policy.js`).
 - Executable file types are never handed to Windows to open.
+- A portal page's request for a new window opens a tab only for a plain link to
+  the exact https host of one catalog portal in the profile's cloud
+  (`src/popup-routing.js`). The path and query come from the page and are
+  loaded as given, which is the same as the operator clicking that link in a
+  browser: the host is a Microsoft admin site, in the same partition and
+  sign-in. Widening the host match (subdomains, redirect hosts) needs a review.
+  The rate and tab cap stop a page script opening tabs in a loop.
 
 ### 5. The local machine
 

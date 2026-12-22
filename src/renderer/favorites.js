@@ -449,6 +449,11 @@ function renderNav() {
   $('nav-reload').disabled = !a && !state.dashboardMode;
   $('copy-url').disabled = !a || !a.url;
   $('open-ext').disabled = !a || !a.url;
+  // Nothing in the menu can be used without a page, so the button says so too.
+  $('more-toggle').disabled = !a || !a.url;
+  // A menu left open over a page that has gone would show both items greyed out and
+  // keep the portal hidden until the operator clicked away.
+  if (!a || !a.url) closeMorePop();
   const fill = $('btn-fill');
   const canFill = !!a && (state.profile.username || state.profile.hasPassword);
   fill.disabled = !canFill;
@@ -460,7 +465,7 @@ function renderNav() {
     ? state.profile.autofillNotice.text + ' Pressing this fills the step on screen and submits it once.'
     : 'Fill the saved sign-in for this profile into the page.';
   $('loadbar').hidden = !a || !a.loading;
-  // The Mic and Dictate buttons and the voice settings follow state.voice.
+  // The Mic and dictation (microphone) buttons and the voice settings follow state.voice.
   voiceRenderControls();
 }
 

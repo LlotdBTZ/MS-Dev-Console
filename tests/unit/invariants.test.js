@@ -130,6 +130,192 @@ test('the model pickers offer exactly the models main accepts', () => {
   assert.equal(oneLine('src/renderer/assistant-panel.js', 'ENGINE_DEFAULT_MODEL'), oneLine('src/silos.js', 'DEFAULT_MODEL'));
 });
 
+// The mode picker decides whether the next message can change a tenant, so it
+// sits in the composer's action row, in view when Send is pressed, and not in the
+// collapsed settings block behind the gear.
+test('the assistant mode picker is in the composer, not the settings block', () => {
+  const html = read('src/renderer/index.html');
+  // Every marker must be found and in page order, or a slice below would be
+  // empty and its assertion would pass without checking anything.
+  const at = (s, from = 0) => { const i = html.indexOf(s, from); assert.ok(i >= 0, `index.html no longer contains ${s}`); return i; };
+  const c0 = at('id="asst-controls"');
+  const c1 = at('id="asst-find"', c0);
+  const a0 = at('class="asst-actions"', c1);
+  const a1 = at('</form>', a0);
+  const controls = html.slice(c0, c1);
+  const actions = html.slice(a0, a1);
+  assert.ok(!controls.includes('id="asst-mode"'), 'asst-mode is back in the collapsed settings block');
+  assert.equal(actions.split('id="asst-mode"').length - 1, 1, 'asst-mode must appear once in .asst-actions');
+  const sel = actions.slice(actions.indexOf('<select id="asst-mode"'), actions.indexOf('</select>', actions.indexOf('<select id="asst-mode"')));
+  assert.deepEqual([...sel.matchAll(/<option value="([^"]+)"/g)].map((m) => m[1]), ['approve', 'auto', 'read']);
+});
+
+// Attach and Dictate are icon buttons in the composer row. With no visible word,
+// the tooltip and aria-label are their only names, so both must stay.
+test('the composer icon buttons keep their names', () => {
+  const html = read('src/renderer/index.html');
+  for (const id of ['asst-attach', 'asst-mic']) {
+    const m = new RegExp(`<button[^>]*id="${id}"[^>]*>`).exec(html);
+    assert.ok(m, `${id} is gone`);
+    assert.ok(/class="[^"]*\basst-icon\b/.test(m[0]), `${id} lost its asst-icon class`);
+    assert.ok(/aria-label="[^"]+"/.test(m[0]) && /title="[^"]+"/.test(m[0]), `${id} needs a title and an aria-label`);
+  }
+  // The voice code rewrites the mic's label while listening; it must set both.
+  const voice = read('src/renderer/voice-controls.js');
+  assert.ok(/mic\.setAttribute\('aria-label'/.test(voice) && /mic\.title =/.test(voice), 'voiceButtons no longer names the mic');
+});
+
+// Each Center or pane opens with a paragraph the operator reads once; it is
+// folded into a closed details element so it does not push the content down.
+test('the panel intro paragraphs are folded away by default', () => {
+  const html = read('src/renderer/index.html');
+  const css = read('src/renderer/style.css');
+  const panels = ['dashboard-panel', 'mailbox-panel', 'playbook-panel', 'ticket-panel'];
+  const summaries = new Set();
+  for (const id of panels) {
+    const start = html.indexOf(`<section id="${id}"`);
+    assert.ok(start >= 0, `${id} is gone`);
+    const body = html.slice(start, html.indexOf('</section>', start));
+    const m = /<details class="panel-intro"([^>]*)>\s*<summary>([^<]+)<\/summary>\s*<p class="(?:mbx-sub|asst-note)">[\s\S]*?<\/p>\s*<\/details>/.exec(body);
+    assert.ok(m, `${id} needs a .panel-intro with a summary and its paragraph inside`);
+    assert.ok(!/\bopen\b/.test(m[1]), `${id}: .panel-intro must start closed`);
+    summaries.add(m[2].trim());
+  }
+  // Each summary names its own page, so a screen reader can tell the four apart.
+  assert.equal(summaries.size, panels.length, 'every panel-intro summary must be different');
+  // The Dashboard's full-width rule has to follow the paragraph into the details element.
+  assert.ok(/#dashboard-panel\s+\.panel-intro\s*>\s*\.mbx-sub/.test(css), 'the Dashboard intro lost its full-width rule');
+  // The reason subjects are hidden is a safety note: it stays outside the fold.
+  const dash = html.slice(html.indexOf('<section id="dashboard-panel"'), html.indexOf('</section>', html.indexOf('<section id="dashboard-panel"')));
+  const fold = /<details class="panel-intro"[\s\S]*?<\/details>/.exec(dash)[0];
+  assert.ok(/<p class="panel-intro-note">[^<]*Meeting subjects stay hidden/.test(dash), 'the hidden-subjects note is gone from the Dashboard');
+  assert.ok(!fold.includes('Meeting subjects stay hidden'), 'the hidden-subjects note went back behind the fold');
+});
+
+// The Playbook and Ticket Centers go two-pane when the stage is wide
+// (style.css "Two-pane Centers", app.js applySplit). Three things would break it
+// without any test failing: the grid rule losing its :not([hidden]) guard (a
+// Center would stay on screen after it was left), a detail pane losing its empty
+// state, and a list/detail toggle written by hand again, which would show one
+// pane in the layout that is meant to show both.
+test('the two-pane Centers keep their guard, empty state and one toggle', () => {
+  const html = read('src/renderer/index.html');
+  const css = read('src/renderer/style.css');
+  const app = read('src/renderer/app.js');
+  for (const id of ['pbc-detail', 'tk-detail']) {
+    const i = html.indexOf(`<div id="${id}"`);
+    assert.ok(i >= 0, `${id} is gone`);
+    assert.ok(/^<div id="[^"]+" hidden>\s*(?:<!--[\s\S]*?-->\s*)?<p class="split-empty">/.test(html.slice(i)), `${id} must start with its .split-empty line`);
+  }
+  for (const panel of ['playbook-panel', 'ticket-panel']) {
+    assert.ok(css.includes(`body.stage-wide #${panel}:not([hidden])`), `${panel}: the two-pane grid rule lost its :not([hidden]) guard`);
+  }
+  assert.ok(/const SPLIT_MIN_STAGE_PX = \d+;/.test(app), 'SPLIT_MIN_STAGE_PX is gone');
+  // Back climbs to the suite only for a playbook opened from that suite's member
+  // button. A list row opens with no suite; setting pbcBackTo anywhere else
+  // would let a stale suite be where Back goes, now that the list stays clickable.
+  assert.ok(/async function openPlaybookDetail\(id, \{ fromSuite = null \} = \{\}\)/.test(app), 'openPlaybookDetail lost its fromSuite argument');
+  assert.equal((app.match(/pbcBackTo = [^n;]/g) || []).length, 1, 'pbcBackTo is assigned outside openPlaybookDetail again');
+  // A read that lands after a newer click, or after a close, is dropped.
+  assert.ok(/pbcDetailSeq\+\+; \/\/ a read still out/.test(app) && (app.match(/const seq = \+\+pbcDetailSeq;/g) || []).length === 2, 'the playbook detail lost its sequence guard');
+  for (const id of ['pbc-browse', 'pbc-detail', 'tk-browse', 'tk-detail']) {
+    assert.ok(!app.includes(`$('${id}').hidden`), `app.js toggles #${id} by hand; use applyPlaybookSplit / applyTicketSplit`);
+  }
+});
+
+// The banner's height is written in three places that must agree: the CSS
+// variables, and BANNER_H / BAR_H in main.js, which is where the portal view is
+// placed before the page reports its own measurement and which Windows uses for
+// the caption strip. main.js says they once disagreed by two pixels.
+test('the banner height is the same in style.css and main.js', () => {
+  const css = read('src/renderer/style.css');
+  const main = read('src/main.js');
+  const cssPx = (name) => { const m = new RegExp(`--${name}:\\s*(\\d+)px`).exec(css); assert.ok(m, `--${name} is gone from style.css`); return Number(m[1]); };
+  const jsNum = (name) => { const m = new RegExp(`const ${name} = (\\d+);`).exec(main); assert.ok(m, `${name} is gone from main.js`); return Number(m[1]); };
+  assert.equal(jsNum('BANNER_H'), cssPx('banner-h'), 'BANNER_H vs --banner-h');
+  assert.equal(jsNum('BAR_H'), cssPx('bar-h'), 'BAR_H vs --bar-h');
+  assert.equal(cssPx('banner-h'), cssPx('bar-h') + cssPx('strip-h'), '--banner-h must be --bar-h plus --strip-h');
+  // The terminal panel keeps 128px of portal above it: the banner plus that, in the
+  // stylesheet's cap and in the script's clamp. They drifted by 12px when the banner shrank.
+  const keep = /const TERM_KEEP_ABOVE = (\d+);/.exec(read('src/renderer/terminal-panel.js'));
+  assert.ok(keep, 'TERM_KEEP_ABOVE is gone from terminal-panel.js');
+  assert.equal(Number(keep[1]), cssPx('banner-h') + 128, 'TERM_KEEP_ABOVE must be --banner-h plus 128');
+  assert.ok(css.includes('max-height: calc(100vh - var(--banner-h) - 128px);'), 'the #term-panel cap no longer keeps 128px of portal');
+});
+
+// The bar is the title bar, and Windows draws the caption buttons over its right
+// edge. Measured on the real page (not in CI): without the narrow-window rules the
+// right-hand controls were pushed off the end below ~1600px and two cloud names
+// wrapped. They have to stay at the END of the file, after the base .cloud-seg,
+// .pbc-seg, .ctl and #bar rules, or equal-specificity base rules would win again.
+test('the narrow-window header rules stay at the end of style.css', () => {
+  const css = read('src/renderer/style.css');
+  const at = css.indexOf('narrow windows');
+  assert.ok(at > 0, 'the narrow-windows block is gone');
+  const tail = css.slice(at);
+  for (const w of [1800, 1600, 1380, 1260, 1180, 1080]) assert.ok(tail.includes(`@media (max-width: ${w}px)`), `no ${w}px tier`);
+  assert.ok(tail.includes('.cloud-seg, .pbc-seg { white-space: nowrap; }'), 'the cloud and Center buttons may wrap again');
+  // Nothing may be defined for these after the block, which is what "end of the file" protects.
+  for (const sel of ['.cloud-seg {', '.pbc-seg {', '.ctl {', '#bar {', '#profile-chip {']) {
+    assert.ok(css.lastIndexOf(`\n${sel}`) < at, `${sel.trim()} is defined after the narrow-windows block, and would override it`);
+  }
+});
+
+// The profile quick switch (Ctrl+Shift+P) crosses four files: main takes the key,
+// the preload hands the event over, the page opens the palette in profiles mode, and
+// index.html loads the ordering module before app.js uses it. Dropping any one leaves
+// a shortcut that does nothing, with no test failing.
+test('the profile quick switch is wired from main to the palette', () => {
+  const main = read('src/main.js');
+  const preload = read('src/preload.js');
+  const app = read('src/renderer/app.js');
+  const html = read('src/renderer/index.html');
+  assert.ok(/ctrl && input\.shift && key === 'p'\) return win\.webContents\.send\('profile-quick-switch'\)/.test(main), 'main no longer takes Ctrl+Shift+P');
+  assert.ok(/onProfileQuickSwitch: \(cb\) => ipcRenderer\.on\('profile-quick-switch'/.test(preload), 'the preload lost onProfileQuickSwitch');
+  assert.ok(/window\.cockpit\.onProfileQuickSwitch\(\(\) => openPalette\('profiles'\)\)/.test(app), 'the page no longer opens the palette in profiles mode');
+  assert.ok(html.indexOf('recent-profiles.js') > 0 && html.indexOf('recent-profiles.js') < html.indexOf('src="app.js"'), 'recent-profiles.js must load before app.js');
+  // Switching profile is a main-window action: the popout never offers it.
+  assert.ok(/if \(POPOUT\) return;\s*\/\/ Nor over a dialog/.test(app), 'the popout can open the profile switch');
+  // Not over a dialog tied to one profile, and a spoken portal jump never lands in the profile list.
+  assert.ok(/'modal-backdrop', 'notes-editor-backdrop', 'cal-editor-backdrop', 'fav-backdrop'/.test(app), 'the profile switch can open over a profile dialog');
+  assert.ok(/\$\('palette-backdrop'\)\.hidden \|\| paletteMode !== 'portals'/.test(read('src/renderer/voice-controls.js')), 'a voice jump can land in the profile switch');
+  // Only the profile list's own id goes to main, through the existing guarded channel.
+  assert.ok(/window\.cockpit\.selectProfile\(item\.id\)/.test(app), 'a profile row no longer switches through selectProfile');
+});
+
+// The profile chip shows a quiet count of other profiles whose assistant is working.
+// It must never light the attention dot (a run going needs nothing from the operator;
+// 3.7.26 left it off on purpose), so the dot is still decided by the runs that are NOT
+// working, and the count must not shrink away in a narrow bar.
+test('the profile chip counts working runs without lighting its attention dot', () => {
+  const app = read('src/renderer/app.js');
+  const css = read('src/renderer/style.css');
+  // The attention runs are the ones that are not working, and the dot follows those.
+  assert.ok(/const runs = \w+\.filter\(\(\[, ?s\]\) => s !== 'working'\)/.test(app), 'the attention runs must exclude working ones');
+  assert.ok(/chip\.classList\.toggle\('attn',[^)]*\bruns\.length/.test(app), 'the attention dot no longer follows the non-working runs');
+  assert.ok(/'pc-run'/.test(app), 'the chip lost its running count');
+  const rule = /#profile-chip \.pc-run \{[^}]*\}/.exec(css);
+  assert.ok(rule && /flex: none;/.test(rule[0]), '.pc-run must not shrink in a narrow bar');
+  assert.ok(!/animation/.test(rule[0]), 'the count is quiet: no animation');
+  // It sheds its own width as the window narrows, rather than crowding the name out.
+  assert.ok(/@media \(max-width: 1180px\)[^@]*#profile-chip \.pc-run/.test(css) && /@media \(max-width: 1080px\)[^@]*#profile-chip \.pc-run \{ display: none; \}/.test(css), 'the running count no longer sheds width in a narrow bar');
+});
+
+// The bar's More menu holds Copy address and Open in browser. It reuses their old
+// ids so the handlers and the disabled state keep working, and it must tell main
+// to uncover the portal (setModal) while it is open, or the native view paints over it.
+test('the More menu holds the copy and open buttons and registers as an overlay', () => {
+  const html = read('src/renderer/index.html');
+  const app = read('src/renderer/app.js');
+  const bar = html.slice(html.indexOf('id="bar"'), html.indexOf('id="strip"'));
+  assert.ok(bar.includes('id="more-toggle"'), 'the bar lost its More button');
+  assert.ok(!bar.includes('id="copy-url"') && !bar.includes('id="open-ext"'), 'copy-url / open-ext are back in the bar');
+  const pop = /<div id="more-pop"[\s\S]*?<\/div>/.exec(html);
+  assert.ok(pop && pop[0].includes('id="copy-url"') && pop[0].includes('id="open-ext"'), 'the More menu lost a button');
+  assert.ok(/setModal\('morePop', true\)/.test(app) && /setModal\('morePop', false\)/.test(app), 'the More menu no longer registers as an overlay');
+  assert.ok(/up\('more-pop'\)/.test(app) && /closeMorePop\(\);\s*closePatchNotes/.test(app), 'Escape no longer closes the More menu');
+});
+
 // The installed exe's Electron fuses (docs/DECISIONS.md, 2026-12-17). Smoke
 // runs use the dev electron.exe, which fuses never touch, so nothing else would
 // notice one being dropped or flipped. Each was checked on a packed build:

@@ -18,6 +18,8 @@
 //     a file is named for the assistant from its right-click menu and forgotten;
 //   - the Playbook Center library starts with its sections closed, opens one
 //     on click and remembers it, and opens every matching section on search.
+//   - the two-pane Playbook Center (list beside the open playbook, empty state,
+//     marked row, Back hidden) and the narrow list-only layout;
 //   - the AWS and Google Cloud clouds show their console pages, a profile
 //     dialog and menu with no Microsoft sign-in, and no Microsoft service
 //     health (measured on screen, not read off the hidden flag).
@@ -497,8 +499,81 @@ async function run(main, restore) {
     return { stageL: Math.round(s.left), stageR: Math.round(s.right), filesR: Math.round(f.right), asstL: Math.round(a.left) };
   })()`);
   check('main: the stage ends at the assistant and Files panels', beside.stageR <= beside.asstL + 1 && beside.stageL >= beside.filesR - 1, JSON.stringify(beside));
+  // The two-pane layout (app.js applySplit). The wide state is forced here, by the
+  // class the page's own resize observer sets, so this tests the pane logic
+  // whatever size the window happens to have: with the list beside the item both
+  // panes show, an empty item says so, a click opens the row and marks it, and
+  // Back is hidden. The narrow layout is then checked as it was.
+  const twoPane = await main.evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const vis = (el) => !!el && !el.hidden && getComputedStyle(el).display !== 'none' && el.getBoundingClientRect().width > 0;
+    const $ = (id) => document.getElementById(id);
+    const search = $('pbc-search');
+    const wasWide = document.body.classList.contains('stage-wide');
+    const out = {};
+    try {
+      document.body.classList.add('stage-wide');
+      if (typeof closePlaybookDetail === 'function') closePlaybookDetail();
+      applyPlaybookSplit();
+      await wait(150);
+      out.bothShown = vis($('pbc-browse')) && vis($('pbc-detail'));
+      out.emptyShown = vis(document.querySelector('#pbc-detail .split-empty'));
+      search.value = 'example'; search.dispatchEvent(new Event('input'));
+      await wait(300);
+      const row = document.querySelector('#pbc-list .pbc-row[data-id]');
+      out.hasRow = !!row;
+      if (row) {
+        const id = row.dataset.id;
+        row.click();
+        await wait(700);
+        out.titled = $('pbc-d-title').textContent.length > 0;
+        const sel = document.querySelector('#pbc-list .pbc-row.selected');
+        out.selected = !!sel && sel.dataset.id === id;
+        out.listStays = vis($('pbc-browse'));
+        out.emptyGone = !vis(document.querySelector('#pbc-detail .split-empty'));
+        out.backHidden = getComputedStyle($('pbc-back')).display === 'none';
+      }
+      closePlaybookDetail();
+      document.body.classList.remove('stage-wide');
+      applyPlaybookSplit();
+      out.narrowListOnly = vis($('pbc-browse')) && !vis($('pbc-detail'));
+    } finally {
+      search.value = ''; search.dispatchEvent(new Event('input'));
+      document.body.classList.toggle('stage-wide', wasWide);
+      applyPlaybookSplit();
+    }
+    return out;
+  })()`);
+  check('main: two-pane Playbook Center shows the list beside an empty item', twoPane.bothShown && twoPane.emptyShown, JSON.stringify(twoPane));
+  check('main: two-pane Playbook Center opens a row beside the list, marked, with Back hidden', twoPane.hasRow && twoPane.titled && twoPane.selected && twoPane.listStays && twoPane.emptyGone && twoPane.backHidden, JSON.stringify(twoPane));
+  check('main: narrow Playbook Center still shows the list alone', twoPane.narrowListOnly, JSON.stringify(twoPane));
   await main.evaluate("localStorage.removeItem('pbcOpenSections'); document.getElementById('playbook-toggle').click()");
   await sleep(800);
+
+  // The profile quick switch (Ctrl+Shift+P): the palette opens in profiles mode with its own
+  // label, lists profiles (or says there are none), and Ctrl+K still opens it in portals mode.
+  // Nothing is chosen, so no profile is switched.
+  const quick = await main.evaluate(`(async () => {
+    const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+    const $ = (id) => document.getElementById(id);
+    const out = {};
+    openPalette('profiles');
+    await wait(200);
+    out.profilesOpen = !$('palette-backdrop').hidden;
+    out.profilesLabel = $('palette-input').placeholder;
+    out.profilesRows = document.querySelectorAll('#palette-list .pal-item').length;
+    out.profilesEmptyNote = !!document.querySelector('#palette-list .pal-empty');
+    closePalette();
+    openPalette();
+    await wait(200);
+    out.portalsLabel = $('palette-input').placeholder;
+    out.portalsRows = document.querySelectorAll('#palette-list .pal-item').length;
+    closePalette();
+    out.closed = $('palette-backdrop').hidden;
+    return out;
+  })()`);
+  check('main: the profile quick switch opens the palette in profiles mode', quick.profilesOpen && /profile/i.test(quick.profilesLabel) && (quick.profilesRows > 0 || quick.profilesEmptyNote), JSON.stringify(quick));
+  check('main: Ctrl+K still opens the palette for portals', /portal/i.test(quick.portalsLabel) && quick.portalsRows > 0 && quick.closed, JSON.stringify(quick));
 
   // The long-conversation card (src/renderer/long-conversation.js), drawn on
   // the conversation on screen by setting its count, so no long record has to
@@ -650,6 +725,11 @@ async function run(main, restore) {
     setBusy(id, true, 'claude');
     out.working = profileRunStatus(id);
     out.workingChip = document.getElementById('profile-chip').classList.contains('attn');
+    profileRunRender();
+    const badge = () => document.querySelector('#profile-chip .pc-run');
+    out.workingBadge = badge() ? badge().textContent : null;
+    out.workingTitle = /Assistant working in: Smoke background/.test(document.getElementById('profile-chip').title);
+    out.workingChipAfterRender = document.getElementById('profile-chip').classList.contains('attn');
     const card = document.createElement('div');
     card.className = 'approval'; card.dataset.id = 'smoke-card';
     c.el.appendChild(card);
@@ -657,6 +737,7 @@ async function run(main, restore) {
     out.approvalRow = rowText();
     profileRunRender();
     out.approvalChip = document.getElementById('profile-chip').classList.contains('attn');
+    out.approvalBadge = badge() ? badge().textContent : null;
     card.classList.add('resolved');
     setBusy(id, false, 'claude');
     c.lastEnd = 'done'; c.attention = true;
@@ -671,10 +752,13 @@ async function run(main, restore) {
     profileRunRender();
     renderProfileList();
     out.chipAfter = document.getElementById('profile-chip').classList.contains('attn');
+    out.badgeAfter = badge() ? badge().textContent : null;
     return out;
   })()`);
   check('main: the profile on screen has no background status', runStatus.onScreen === null, JSON.stringify(runStatus));
   check('main: a background run shows as working, without lighting the chip', runStatus.working === 'working' && runStatus.workingChip === false);
+  check('main: a working run in another profile shows a quiet count on the chip, without lighting it', runStatus.workingBadge === '1' && runStatus.workingTitle === true && runStatus.workingChipAfterRender === false, JSON.stringify(runStatus));
+  check('main: the count goes when the run needs an answer or ends', runStatus.approvalBadge === null && runStatus.badgeAfter === null, JSON.stringify(runStatus));
   check('main: a waiting card shows in the switcher and lights the chip', runStatus.approval === 'approval' && !!runStatus.approvalRow && runStatus.approvalRow.attn && /waiting for your approval/.test(runStatus.approvalRow.text) && runStatus.approvalChip === true);
   check('main: a run that ended unseen says finished or stopped, and clears once seen', runStatus.done === 'done' && /finished/.test((runStatus.doneRow || {}).text || '') && runStatus.error === 'error' && runStatus.cleared === null && runStatus.chipAfter === false);
 

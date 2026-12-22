@@ -195,6 +195,8 @@ function applyBusyUI(pid, engine = activeEngine) {
 }
 
 // Context meter: how full this session's context window is (usage, not cost).
+// Shown from this percentage up; see renderUsage.
+const USAGE_SHOW_AT_PCT = 50;
 function renderUsage(pid, engine = activeEngine) {
   const c = convos.get(convoKey(pid, engine));
   const u = c && c.usage;
@@ -207,9 +209,18 @@ function renderUsage(pid, engine = activeEngine) {
   // Center, which has never been run, showed another tenant's 81%.
   // The stylesheet now has a #asst-usage[hidden] rule as well; this reset means
   // no future display rule can resurrect a stale number either.
-  if (!u || !u.window) {
+  // The meter only matters once the window is getting full, so below
+  // USAGE_SHOW_AT_PCT it stays off the row. Compact does not follow it: shrinking
+  // a conversation before a big task is useful at any fill, and the failure
+  // messages in assistant.js point at it. The percentage is worked out first;
+  // the stale-state reset below still runs whenever the meter is hidden.
+  const rawPct = u && u.window
+    ? Math.max(0, Math.min(100, u.pct != null ? u.pct : Math.round((u.used / u.window) * 100)))
+    : 0;
+  const known = !!(u && u.window);
+  btn.hidden = !known || c.engine === 'codex';
+  if (!known || rawPct < USAGE_SHOW_AT_PCT) {
     el.hidden = true;
-    btn.hidden = true;
     el.querySelector('.usage-fill').style.width = '0%';
     el.querySelector('.usage-pct').textContent = '';
     el.classList.remove('high');
@@ -217,8 +228,7 @@ function renderUsage(pid, engine = activeEngine) {
     return;
   }
   el.hidden = false;
-  btn.hidden = c.engine === 'codex';
-  const pct = Math.max(0, Math.min(100, u.pct != null ? u.pct : Math.round((u.used / u.window) * 100)));
+  const pct = rawPct;
   el.querySelector('.usage-fill').style.width = pct + '%';
   el.querySelector('.usage-pct').textContent = pct + '%';
   el.classList.toggle('high', pct >= 80);
@@ -386,6 +396,7 @@ function acceptSuggestion() {
 // The empty-state welcome and the input placeholder describe WHICH agent this
 // is: the tenant admin agent, the Mailboxes agent, or the Center's author agent.
 function renderAsstWelcome() {
+  paintAssistantMode();
   if (renderAssistantOnboarding()) return;
   const empty = $('asst-empty');
   empty.textContent = '';
@@ -418,8 +429,19 @@ function renderAsstWelcome() {
   } else {
     p('', 'Ask this tenant to look things up or make changes, in plain language.');
     p('asst-eg', 'Try: "Which groups is bob@contoso in?" or "Remove Bob from Finance-Admins and add him to Finance-ReadOnly" or "Show sign-in failures for jane in the last 24 hours"');
-    p('asst-note', 'Lookups run on their own. Every change waits for your approval.');
-    setComposerPlaceholder('Ask this tenant...');
+    p('asst-note', 'Lookups run on their own. What a change needs depends on the mode beside Send; Approve changes asks first.');
+    // Names the profile and cloud the message will go to, so the box itself says
+    // where a change would land. A tenant hop is the one moment a message can
+    // reach the wrong client, and the scope line in the panel header is easy to
+    // miss. A long name is cut to 24 characters so the cloud, which tells two
+    // profiles of the same name apart, is never what a narrow box clips.
+    const cloud = state && state.clouds ? state.clouds.find((c) => c.id === state.activeCloud) : null;
+    const pname = state && state.profile && state.profile.name ? String(state.profile.name) : '';
+    const shortName = pname.length > 24 ? pname.slice(0, 23).trimEnd() + '...' : pname;
+    const where = shortName
+      ? shortName + (cloud && cloud.name ? ' (' + cloud.name + ')' : '')
+      : 'this tenant';
+    setComposerPlaceholder('Ask ' + where + '...');
   }
 }
 
@@ -2772,12 +2794,15 @@ function lowriskWaitingIds() {
   } catch { return []; }
   return out;
 }
-function lowriskWaitingNames() {
+// A profile's name for a sentence about it, or a neutral phrase when it is not in the
+// list. Shared by the low-risk note and the profile chip's tooltip.
+function profileNameById(pid) {
   const list = (state && Array.isArray(state.profiles)) ? state.profiles : [];
-  return lowriskWaitingIds().map((pid) => {
-    const p = list.find((x) => x && x.id === pid);
-    return p && p.name ? p.name : 'a tenant profile';
-  });
+  const p = list.find((x) => x && x.id === pid);
+  return p && p.name ? p.name : 'a tenant profile';
+}
+function lowriskWaitingNames() {
+  return lowriskWaitingIds().map(profileNameById);
 }
 let lowriskAttnSig = null;
 function lowriskRenderAttention() {
@@ -2896,7 +2921,22 @@ $('asst-mode').addEventListener('change', () => {
   // the next push and no other profile changes.
   settingsSet({ mode: $('asst-mode').value });
   if (pid && window.cockpit.assistantLowriskMode) window.cockpit.assistantLowriskMode(pid, $('asst-mode').value);
+  paintAssistantMode();
 });
+// Mirrors the picker's value onto the panel so the stylesheet can draw Auto-run
+// loudly (see .asst-mode-pick in style.css). Called wherever the value changes.
+// The Dashboard, Ticket Center and Mailboxes agents can change nothing, so the
+// cue is left off there: a warning box on an agent that cannot act would say
+// something untrue. The Playbook Center's author agent does write files, so it
+// keeps the cue. renderAsstWelcome calls this on every view change.
+function paintAssistantMode() {
+  const panel = $('assistant');
+  if (!panel) return;
+  const readOnlyView = !!(state && (state.ticketMode || state.dashboardMode || state.emailMode));
+  if (readOnlyView) delete panel.dataset.mode;
+  else panel.dataset.mode = $('asst-mode').value;
+}
+paintAssistantMode();
 // The effort and mode controls show the shown profile's silo on every push.
 // Called at the top of every state push, so a profile switch changes every
 // control in the same paint as the profile itself.
@@ -2906,6 +2946,7 @@ function applyAssistantSettings(s) {
   if (shown) {
     const mode = $('asst-mode');
     if (mode && ['approve', 'auto', 'read'].includes(shown.mode) && mode.value !== shown.mode) mode.value = shown.mode;
+    paintAssistantMode();
     const effort = $('asst-effort');
     if (effort && typeof shown.effort === 'string' && [...effort.options].some((o) => o.value === shown.effort) && effort.value !== shown.effort) effort.value = shown.effort;
   }

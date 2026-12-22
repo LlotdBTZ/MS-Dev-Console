@@ -68,8 +68,9 @@
         <button id="nav-reload" class="iconbtn" title="Reload (F5)" aria-label="Reload">&#x21BB;</button>
         <span class="nav-sep"></span>
         <button id="btn-fill" class="iconbtn" title="Fill saved sign-in" aria-label="Fill sign-in">&#x1F511;</button>
-        <button id="copy-url" class="iconbtn" title="Copy current address" aria-label="Copy address">&#x29C9;</button>
-        <button id="open-ext" class="iconbtn" title="Open current page in your browser" aria-label="Open in browser">&#x2197;</button>
+        <!-- Copy address and Open in browser are plain actions with nothing to show
+             in the bar, so they sit in this menu and leave the bar its room. -->
+        <button id="more-toggle" class="iconbtn" title="More: copy the address, open in your browser" aria-label="More" aria-haspopup="true" aria-expanded="false">&#8230;</button>
       </div>
     </div>
 
@@ -126,7 +127,10 @@
     <section id="dashboard-panel" hidden>
       <p class="eyebrow">Your day</p>
       <h1>Dashboard</h1>
-      <p class="mbx-sub">Your open tickets, ranked, beside your calendar. The calendar comes from mailboxes you switched on in Mailboxes, each read on its own cloud. You can add and change your own appointments in mailboxes with Calendar edits on, while meetings with other people stay read-only here. Meeting subjects stay hidden until you show them, because this pane stays on screen while you are sharing a tenant portal.</p>
+      <p class="panel-intro-note">Meeting subjects stay hidden until you show them, because this pane stays on screen while you are sharing a tenant portal.</p>
+      <details class="panel-intro"><summary>About the Dashboard</summary>
+        <p class="mbx-sub">Your open tickets, ranked, beside your calendar. The calendar comes from mailboxes you switched on in Mailboxes, each read on its own cloud. You can add and change your own appointments in mailboxes with Calendar edits on, while meetings with other people stay read-only here.</p>
+      </details>
       <div id="dash-grid">
         <div id="dash-main">
           <div id="dash-tasks"></div>
@@ -142,7 +146,9 @@
     <section id="mailbox-panel" hidden>
       <p class="eyebrow">Comms workspace</p>
       <h1>Mailboxes</h1>
-      <p class="mbx-sub">Your connected Microsoft 365 mailboxes, kept separate from the client tenant agents. The assistant here reads mail only, and every mailbox stays on the Claude account you assign it.</p>
+      <details class="panel-intro"><summary>About Mailboxes</summary>
+        <p class="mbx-sub">Your connected Microsoft 365 mailboxes, kept separate from the client tenant agents. The assistant here reads mail only, and every mailbox stays on the Claude account you assign it.</p>
+      </details>
       <div id="mbx-list"></div>
       <div id="mbx-connect">
         <p class="mbx-connect-title">Connect a mailbox</p>
@@ -161,7 +167,9 @@
     <section id="playbook-panel" hidden>
       <div id="pbc-browse">
         <h1>Playbook Center</h1>
-        <p class="mbx-sub">Browse, open, and author playbooks. Click a playbook for its full guide and files. The assistant on the right is the author agent, grounded in Microsoft Learn.</p>
+        <details class="panel-intro"><summary>About the Playbook Center</summary>
+          <p class="mbx-sub">Browse, open, and author playbooks. Click a playbook for its full guide and files. The assistant on the right is the author agent, grounded in Microsoft Learn.</p>
+        </details>
         <div id="pbc-heldback" hidden>
           <div id="pbc-held-sec" hidden>
             <p id="pbc-heldback-head" class="pbc-heldback-head"></p>
@@ -184,6 +192,8 @@
         <div id="pbc-list"></div>
       </div>
       <div id="pbc-detail" hidden>
+        <!-- Shown only in the two-pane layout, while nothing is open (see .no-selection). -->
+        <p class="split-empty">Select a playbook to read it here.</p>
         <button id="pbc-back" class="btn-ghost">&#8592; All playbooks</button>
         <h1 id="pbc-d-title"></h1>
         <p id="pbc-d-summary" class="mbx-sub"></p>
@@ -198,7 +208,9 @@
     <section id="ticket-panel" hidden>
       <div id="tk-browse">
         <h1>Ticket Center</h1>
-        <p class="asst-note">Every project's work in one place. The orchestrator assistant on the right mints and routes tickets; it has no tenant access of its own.</p>
+        <details class="panel-intro"><summary>About the Ticket Center</summary>
+          <p class="asst-note">Every project's work in one place. The orchestrator assistant on the right mints and routes tickets; it has no tenant access of its own.</p>
+        </details>
         <label class="check"><input id="tk-scheduler-enable" type="checkbox" /> Work tickets in the background (only while Microsoft Dev Console is open)</label>
         <p id="tk-scheduler-status" class="asst-note" hidden></p>
         <div id="tk-drift-bar">
@@ -211,6 +223,8 @@
         <div id="tk-list"></div>
       </div>
       <div id="tk-detail" hidden>
+        <!-- Shown only in the two-pane layout, while nothing is open (see .no-selection). -->
+        <p class="split-empty">Select a ticket to read it here.</p>
         <button id="tk-back" class="btn-ghost">Back</button>
         <h1 id="tk-d-title"></h1>
         <div id="tk-d-tags" class="mbx-tags"></div>
@@ -285,13 +299,6 @@
           <option value="120">2 hours</option>
         </select>
       </label>
-      <label class="ctlsel">Mode
-        <select id="asst-mode">
-          <option value="approve">Approve changes</option>
-          <option value="auto">Auto-run</option>
-          <option value="read">Read-only</option>
-        </select>
-      </label>
       <button id="asst-notes" type="button" class="btn-ghost" title="The assistant's own notes for this profile: your preferences and the lessons it keeps, read at the start of every conversation here. View or edit them.">Working notes</button>
       <label class="ctlsel"><span id="asst-account-label">Claude</span>
         <select id="asst-account"></select>
@@ -361,7 +368,7 @@
       <div id="asst-empty" class="asst-empty">
         <p>Ask this tenant to look things up or make changes, in plain language.</p>
         <p class="asst-eg">Try: &quot;Which groups is bob@contoso in?&quot; &middot; &quot;Remove Bob from Finance-Admins and add him to Finance-ReadOnly&quot; &middot; &quot;Show sign-in failures for jane in the last 24 hours&quot;</p>
-        <p class="asst-note">Lookups run on their own. Every change waits for your approval.</p>
+        <p class="asst-note">Lookups run on their own. What a change needs depends on the mode beside Send; Approve changes asks first.</p>
       </div>
     </div>
     <div class="asst-jump-anchor"><button type="button" id="asst-jump" class="asst-jump" hidden>Jump to latest</button></div>
@@ -373,9 +380,22 @@
     <form id="asst-form">
       <textarea id="asst-input" rows="3" placeholder="Ask this tenant..." spellcheck="false"></textarea>
       <div class="asst-actions">
-        <button type="button" id="asst-attach" class="btn-ghost" title="Attach a file to this message (or paste a screenshot)" aria-label="Attach a file">Attach</button>
-        <button type="button" id="asst-mic" class="btn-ghost" title="Dictate into this box. Nothing is sent until you press Send." hidden>Dictate</button>
+        <!-- Icons, so the row keeps Send and the mode picker on one line in a narrow
+             panel. The names live in the tooltip and aria-label; the mic's glyph
+             and label are rewritten by voiceButtons while it is listening. -->
+        <button type="button" id="asst-attach" class="btn-ghost asst-icon" title="Attach a file to this message (or paste a screenshot)" aria-label="Attach a file">&#128206;</button>
+        <button type="button" id="asst-mic" class="btn-ghost asst-icon" title="Dictate into this box. Nothing is sent until you press Send." aria-label="Dictate" hidden>&#127908;</button>
         <button type="button" id="asst-playbooks" class="btn-ghost pb-btn" title="Common admin routines">Playbooks</button>
+        <!-- The mode lives beside Send, not behind the settings gear: it decides
+             whether the next message can change anything, so it is read at the
+             moment of sending. Same id as before; every handler is unchanged. -->
+        <label class="asst-mode-pick" title="Approve changes: every change waits for your approval. Auto-run: changes run without asking. Read-only: nothing can change.">
+          <select id="asst-mode" aria-label="Assistant mode">
+            <option value="approve">Approve changes</option>
+            <option value="auto">Auto-run</option>
+            <option value="read">Read-only</option>
+          </select>
+        </label>
         <span id="asst-usage" class="asst-usage" title="Context used this session" hidden>
           <span class="usage-bar"><span class="usage-fill"></span></span>
           <span class="usage-pct">0%</span>
@@ -485,6 +505,13 @@
       <button id="update-notice-restart" class="ctl accent-ghost">Restart now</button>
       <button id="update-notice-later" class="btn-ghost">Later</button>
     </div>
+  </div>
+  <!-- The bar's "More" menu. Outside #banner for the same reason as the update menu:
+       #bar is the window drag region. The two buttons keep their old ids, so the
+       handlers and the disabled state in favorites.js are unchanged. -->
+  <div id="more-pop" class="popover" hidden role="menu" aria-label="More">
+    <button id="copy-url" class="pop-action" role="menuitem">Copy address</button>
+    <button id="open-ext" class="pop-action" role="menuitem">Open in your browser</button>
   </div>
   <!-- The version chip's menu. The chip has always been the version indicator
        and the manual update check; it is now also the way into the patch notes.
@@ -761,6 +788,7 @@
   <script src="terminal-panel.js"></script>
   <script src="long-conversation.js"></script>
   <script src="find-text.js"></script>
+  <script src="recent-profiles.js"></script>
   <script src="assistant-panel.js"></script>
   <script src="voice-controls.js"></script>
   <script src="phone-control.js"></script>

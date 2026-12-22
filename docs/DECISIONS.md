@@ -4,6 +4,63 @@ Significant design and architecture decisions, newest first. Each entry says
 what was decided, what else was considered, and why. The code comments at the
 places named carry the detail.
 
+## 2026-12-21 - Layout pass: where the mode lives, two panes, a shorter header
+
+**Decision.** Shipped in 3.7.46.
+- The assistant's mode (Approve, Auto-run, Read-only) is a picker in the composer, not
+  behind the settings gear. Auto-run is drawn in the warning colour, but only for agents
+  that can change something (not the Dashboard, Ticket Center or Mailboxes). The tenant
+  composer's placeholder names the profile and cloud.
+- Each Center's intro paragraph is folded behind "About ...". The Dashboard's note on why
+  meeting subjects are hidden stays in view, because it explains something that looks
+  like a fault.
+- The Playbook and Ticket Centers show the list beside the open item when the stage is
+  980px or wider, and one at a time with Back below that. The width is the stage's, not
+  the window's, because the assistant and Files panels take a large share of the window.
+- The header is shorter, not one row: the portal strip is 36px (banner 80px) and Copy
+  address and Open in browser sit in a "..." menu. Width tiers at the end of `style.css`
+  keep the right-hand controls in view on narrow windows.
+- Ctrl+Shift+P opens the palette as a recent-profiles switch (taken from portal pages, as
+  Ctrl+K is). Other profiles whose assistant is simply working show as a grey count on the
+  profile chip, which is deliberately not the attention dot.
+
+**Alternatives considered.**
+- A literal single-row header: the bar is the Windows title bar, fixed at 44px by the
+  caption-buttons overlay, and the portal tabs do not fit beside the controls already there.
+- A left icon rail for Files, Mailboxes and Terminals: it changes how main places the
+  portal, which is too risky to do without seeing it.
+- Layout remembered per profile: an audit found the panel open flags and widths drive
+  portal placement in main, and the chat width is app-wide on purpose (`src/chat-width.js`).
+  Switching profile leaves the panels as they are, so nothing is lost today.
+- A new shortcut and overlay for the quick switch: the existing palette already has the
+  input, the list and the portal-hiding overlay. Ctrl+Tab is taken by tab cycling.
+- Lighting the chip for a working run: 3.7.26 left it off on purpose, since a run going
+  needs nothing from the operator.
+
+**Rationale.** The mode decides whether the next message can change a tenant, so it is
+read at the moment of sending. The header work came from measuring, not guessing: at the
+default 1440px window the controls overflowed the bar by 95px, because Windows draws the
+caption buttons over its right edge (assumed 138px wide, not yet confirmed on a real
+window). Every width tier was sized from the real page laid out at 12 widths from 1000
+to 1920px. Nothing here has met a real window or a TEST tenant yet: the live checks are
+open P1s in the backlog.
+
+## 2026-12-21 - Links to another admin center open as tabs, other popups stay windows
+
+**Decision.** A plain link (no window features or name) from a portal to the
+exact https host of one other catalog portal opens a tab in the same profile,
+at the linked address. Every other new-window request keeps the 620x720 popup.
+One tab per second per page and at most 12 open tabs; past that, a window.
+
+**Alternatives considered.** Send every popup to a tab (breaks sign-in and
+consent popups, which need `window.opener`); reuse an open tab of the portal
+(would navigate away from the operator's work).
+
+**Rationale.** "All admin centers" opened Exchange in a loose window outside the
+tab bar. Routing on a plain link to an unambiguous catalog host fixes that
+without touching flows that wait on the popup. Restoring the deep link after a
+restart is not done: the tab list stores the portal, not the address.
+
 ## 2026-12-18 - The PR check starts the app, secrets are scanned in CI, large files shrink by moves
 
 **Decision.** The PR check runs the smoke test on GitHub's Windows runner. A
@@ -1118,7 +1175,8 @@ search is active. Released in 3.7.20 (`renderPlaybookLibrary` in
 - Keep full summaries always (an earlier CSS comment said never truncate them):
   only about six of 88 playbooks fit on a screen.
 - A two-pane layout with a category sidebar, or pinned and recent playbooks: kept
-  as ideas in the backlog.
+  as ideas in the backlog. (A list beside the open playbook shipped later; see
+  2026-12-21, layout pass. The category sidebar and pinned playbooks are still ideas.)
 
 **Rationale.** Summaries matter most when comparing a few candidates, which is
 what a search produces, so that is where they show in full. Browsing needs to see

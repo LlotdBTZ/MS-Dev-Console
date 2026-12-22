@@ -143,10 +143,17 @@ On the GCC High TEST profile, Approve mode.
 ## 7. Running in two profiles (P2: profile menu status, 3.7.26)
 
 - [ ] Start a Sentinel check in one TEST profile (Approve), switch to another
-      profile. The profile menu shows that profile working, then "waiting for
-      your approval" with the chip lit when its card arrives.
+      profile. The profile menu shows that profile working, and the chip shows a small
+      grey count (not the amber dot) whose tooltip names it; then "waiting for
+      your approval" with the chip lit when its card arrives, and the count goes.
 - [ ] Answer the card, let it end while you are on the other profile: the row
       reads "finished" and the chip lights until you look.
+- [ ] **Quick switch.** With a portal page focused, press Ctrl+Shift+P: the palette
+      opens listing your recent profiles, the one you were just in first, each with
+      its cloud and any run status. Enter switches (across clouds too), Escape closes,
+      and Ctrl+K still opens the portal list. A profile hidden from the profile menu
+      is not offered. Known limit: like Ctrl+K it is taken from the portal pages, so an
+      editor in a portal (Cloud Shell, a script editor) loses its own Ctrl+Shift+P.
 
 ## 8. Installed copy (P1: 3.7.37, 3.7.39 and 3.7.43)
 
@@ -162,6 +169,33 @@ Close the dev build. Open the installed app (3.7.43 or later).
       that runs across bold text, and keep the bar open while a reply arrives.
 - [ ] **Past conversations search.** Results show snippets; choosing one opens
       the conversation with the find bar on the same words; Esc closes it.
+
+## 8a. Admin-center links open as tabs
+
+- [ ] **All admin centers.** In the Microsoft 365 admin center choose All admin
+      centers, then Exchange. It opens as a new tab in the same profile, not a
+      620x720 window, and the tab bar shows it.
+- [ ] **Sign-in popups stay windows.** Trigger a popup that signs in or asks for
+      consent (for example a re-auth prompt in a portal): it still opens as a
+      window and completes.
+- [ ] **Known limits.** A tab made this way reopens on the portal's home page
+      after a restart. A link from a profile that is not on screen stays a window.
+- [ ] **Same-portal popups stay windows.** A print or preview popup from the
+      portal you are on is still a window.
+
+## 8b. Shorter header and the More menu
+
+- [ ] **Portal sits flush under the strip.** The tab strip is 36px (banner 80px,
+      was 92). On a TEST tenant, open a portal in each cloud: the page starts right
+      under the strip with no gap and no overlap, also after a window resize, with the
+      terminal panel open, and at 125% and 150% display scaling.
+- [ ] **More menu over a portal.** With a portal showing, the "..." menu opens over
+      it (the portal does not paint on top), Copy address and Open in your browser work,
+      and Escape or a click outside closes it. It is disabled with no page open.
+- [ ] **Narrow windows.** Drag the window to about 1000, 1300 and 1440px wide: the
+      Assistant button, back, forward, reload, Fill sign-in and the "..." button all stay
+      in view left of the Windows caption buttons, and no cloud name wraps. Measured on
+      the dev copy with the caption buttons taken as 138px wide; confirm on a real window.
 
 ## 9. Wrap up
 

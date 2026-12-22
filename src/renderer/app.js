@@ -110,9 +110,9 @@ function renderProfileChip() {
   caret.className = 'pc-caret';
   caret.textContent = '\u25BE';
   chip.appendChild(caret);
-  chip.title = state.profile.tenant
+  chip.title = (state.profile.tenant
     ? `Profile ${state.profile.name}, tenant ${state.profile.tenant}`
-    : `Profile ${state.profile.name}`;
+    : `Profile ${state.profile.name}`) + '. Ctrl+Shift+P switches profile.';
   // THE PROFILE'S PORTAL IS SIGNED IN AS SOMEBODY ELSE, said without being
   // asked. The other half of the incident this feature is for: the operator
   // could only find out by opening the menu and reading the line, and he did
@@ -133,11 +133,10 @@ function renderProfileChip() {
   // unseen, lights the same dot, so the operator working here knows to look at
   // the menu, which says which profile and what (profileRunStatus). A run that
   // is only working does not: that is expected, not something to act on.
-  const runs = profileRunStatuses().filter(([, s]) => s !== 'working');
-  const runNames = (s) => runs.filter(([, x]) => x === s).map(([id]) => {
-    const p = (state.profiles || []).find((x) => x && x.id === id);
-    return p && p.name ? p.name : 'a tenant profile';
-  });
+  const allRuns = profileRunStatuses();
+  const runs = allRuns.filter(([, s]) => s !== 'working');
+  const runNames = (s) => runs.filter(([, x]) => x === s).map(([id]) => profileNameById(id));
+  const workingNames = allRuns.filter(([, s]) => s === 'working').map(([id]) => profileNameById(id));
   chip.classList.toggle('attn', waiting.length > 0 || !!msa || runs.length > 0);
   if (af) {
     chip.classList.add('attn');
@@ -175,6 +174,23 @@ function renderProfileChip() {
     chip.title += '. Assistant waiting for your approval in: ' + asking.join(', ') + '. Its run is paused until you answer.';
   }
   if (ended.length) chip.title += '. Assistant run ended in: ' + ended.join(', ') + '.';
+  // A quiet count of the other profiles whose assistant is simply working. It is
+  // deliberately not the attention dot: a run going is expected and needs nothing from
+  // the operator, so it only says how many are going (the tooltip names them) and
+  // never lights the chip. The ones that need an answer, or have ended unseen, are
+  // handled above and do light it.
+  if (workingNames.length) {
+    const badge = document.createElement('span');
+    badge.className = 'pc-run';
+    badge.textContent = String(workingNames.length);
+    // The number alone says nothing to a screen reader, and the explanation is in the
+    // button's title, which many skip.
+    badge.setAttribute('role', 'img');
+    badge.setAttribute('aria-label', workingNames.length + (workingNames.length === 1 ? ' other profile has an assistant working' : ' other profiles have an assistant working'));
+    chip.appendChild(badge);
+    chip.appendChild(caret); // moves the caret back to the end
+    chip.title += '. Assistant working in: ' + workingNames.join(', ') + '.';
+  }
 }
 
 // A chip is one open tab (one instance of a portal), from state.openTabs. It is
@@ -368,6 +384,7 @@ function openUpdatePop() {
   const u = state && state.update;
   if (!u) return;
   closeProfilePopover(); // they share a backdrop; only one of them is ever up
+  closeMorePop();
   const ready = renderUpdatePop();
 
   const chip = $('update-chip').getBoundingClientRect();
@@ -396,6 +413,41 @@ function closeUpdatePop() {
   $('pop-backdrop').hidden = true;
   $('update-chip').setAttribute('aria-expanded', 'false');
   setModal('updatePop', false);
+}
+
+// The bar's More menu: Copy address and Open in browser. Opened the way the
+// update menu is - right-aligned on its button, over the shared backdrop, with
+// the portal view hidden for as long as it is up, because the portal is a
+// native layer that would otherwise paint over it.
+function openMorePop() {
+  closeProfilePopover();
+  closeUpdatePop();
+  const btn = $('more-toggle').getBoundingClientRect();
+  const pop = $('more-pop');
+  pop.hidden = false;
+  pop.style.left = 'auto';
+  pop.style.right = Math.round(Math.max(8, window.innerWidth - btn.right)) + 'px';
+  pop.style.top = Math.round(btn.bottom + 6) + 'px';
+  $('pop-backdrop').hidden = false;
+  setModal('morePop', true);
+  $('more-toggle').setAttribute('aria-expanded', 'true');
+  const first = !$('copy-url').disabled ? $('copy-url') : $('open-ext');
+  try { first.focus(); } catch {}
+}
+
+function closeMorePop() {
+  const pop = $('more-pop');
+  if (!pop || pop.hidden) return;
+  // Focus goes back to the button that opened the menu when it was in the menu or
+  // had already fallen to the body, as the profile menu does. Focus the operator put
+  // somewhere else on purpose is left alone.
+  const a = document.activeElement;
+  const refocus = !a || a === document.body || pop.contains(a);
+  pop.hidden = true;
+  $('pop-backdrop').hidden = true;
+  $('more-toggle').setAttribute('aria-expanded', 'false');
+  setModal('morePop', false);
+  if (refocus) { try { $('more-toggle').focus(); } catch {} }
 }
 
 function renderStage() {
@@ -442,8 +494,7 @@ function renderStage() {
     // is still showing that one playbook when the operator goes back.
     if (pbcDetailId) closePlaybookDetail();
     $('ticket-panel').hidden = false;
-    $('tk-browse').hidden = !!tkDetailId;
-    $('tk-detail').hidden = !tkDetailId;
+    applyTicketSplit();
     $('tk-scheduler-enable').checked = !!state.schedulerEnabled;
     renderSchedulerStatus();
     renderTicketStatusFilter();
@@ -480,8 +531,11 @@ function renderStage() {
     $('error-panel').hidden = true;
     $('mailbox-panel').hidden = true;
     $('playbook-panel').hidden = false;
-    $('pbc-browse').hidden = !!pbcDetailId;
-    $('pbc-detail').hidden = !pbcDetailId;
+    // The list beside the item refreshes on every push, so an open playbook that has
+    // left the catalog (deleted, or replaced under another id) is closed here rather
+    // than left on screen next to a list that no longer has it.
+    if (pbcDetailId && !pbcInCatalog(pbcDetailId)) closePlaybookDetail();
+    applyPlaybookSplit();
     renderPlaybookPhaseFilter();
     renderPlaybookLibrary($('pbc-search').value);
     // The card is refetched on every push because the author agent settles
@@ -977,10 +1031,12 @@ function pbcSectionHead(key, label, count, hintTitles, open, forced) {
 // clipped to fit. The full summary is the row's tooltip and is in the detail
 // view, and the list shows it unclipped while a search is active (see the
 // .searching rule in style.css), because that is when summaries are compared.
-function pbcRow(title, summary, chips, isSuite, onOpen) {
+function pbcRow(title, summary, chips, isSuite, onOpen, id) {
   const row = document.createElement('div');
   row.className = 'mbx-row pbc-row' + (isSuite ? ' pbc-suite' : '');
   if (summary) row.title = summary;
+  // The id lets pbcMarkSelected find the row of the open item.
+  if (id) row.dataset.id = id;
   const info = document.createElement('div');
   info.className = 'mbx-info';
   const line = document.createElement('div');
@@ -1046,7 +1102,7 @@ function renderPlaybookLibrary(filter) {
       const chips = [{ text: s.members.length + (s.ownsMembers ? ' steps' : ' playbooks') }, { text: 'v' + s.version + (s.source === 'builtin' ? ' builtin' : ' user') }];
       if (s.updateAvailable) chips.push({ text: 'update available', cls: 'reg' });
       if (s.missing && s.missing.length) chips.push({ text: s.missing.length + ' missing member' + (s.missing.length > 1 ? 's' : ''), cls: 'reg locked' });
-      list.appendChild(pbcRow(s.title, s.summary, chips, true, () => openCollectionDetail(s.id)));
+      list.appendChild(pbcRow(s.title, s.summary, chips, true, () => openCollectionDetail(s.id), s.id));
     }
   }
   // The suites chip shows programs only: the individual playbooks are what the
@@ -1077,7 +1133,7 @@ function renderPlaybookLibrary(filter) {
       const step = pbcStepOf(it);
       if (step) chips.push({ text: 'step in ' + step.title, cls: 'pbc-step' });
       if (it.requires && it.requires.length) chips.push({ text: 'needs ' + it.requires.join(', '), cls: 'pbc-needs' });
-      list.appendChild(pbcRow(it.title, it.summary, chips, false, () => openPlaybookDetail(it.id)));
+      list.appendChild(pbcRow(it.title, it.summary, chips, false, () => openPlaybookDetail(it.id), it.id));
     }
   }
   if (!suitesShown && !playbooksShown) {
@@ -1124,18 +1180,94 @@ function renderPlaybookLibrary(filter) {
       : hiddenAsSteps + ' suite steps are listed inside their suite rather than here.';
     list.appendChild(note);
   }
+  pbcMarkSelected(); // the rows above are new; the open item's must show as open again
+}
+
+// ---- Two-pane Centers ----
+// The Playbook and Ticket Centers show their list and the open item side by side
+// when the stage is wide enough (style.css, "Two-pane Centers"), and one at a time
+// with a Back button when it is not. Everything below only decides which of the
+// two is hidden; the layout itself is CSS, keyed on body.stage-wide.
+//
+// The width is the STAGE's, not the window's: the assistant and Files panels sit
+// over the window's edges, so a window query would say wide when it is not.
+const SPLIT_MIN_STAGE_PX = 980;
+function splitWide() { return document.body.classList.contains('stage-wide'); }
+// Wide: both panes always show, and an empty detail says so (.no-selection).
+// Narrow: exactly one shows, as before. Returns whether the layout is wide.
+function applySplit(browseId, detailId, hasDetail) {
+  const wide = splitWide();
+  $(browseId).hidden = wide ? false : hasDetail;
+  $(detailId).hidden = wide ? false : !hasDetail;
+  $(detailId).classList.toggle('no-selection', !hasDetail);
+  return wide;
+}
+// Back is only needed when the list is not beside the item, or to climb from a
+// suite's member playbook to the suite, which the list cannot do for it.
+// False only when the catalog is loaded and lacks the id: an empty catalog is a push
+// that has not carried it yet, and closing on that would drop a good item.
+function pbcInCatalog(id) {
+  const groups = (state && state.playbooks) || [];
+  const suites = (state && state.playbookCollections) || [];
+  if (!groups.length && !suites.length) return true;
+  return suites.some((s) => s.id === id) || groups.some((g) => g.items.some((it) => it.id === id));
+}
+function applyPlaybookSplit() {
+  const wide = applySplit('pbc-browse', 'pbc-detail', !!pbcDetailId);
+  $('pbc-back').classList.toggle('split-hidden', wide && !pbcBackTo);
+}
+function applyTicketSplit() {
+  const wide = applySplit('tk-browse', 'tk-detail', !!tkDetailId);
+  $('tk-back').classList.toggle('split-hidden', wide);
+}
+// Opening an item starts it at the top. The stage scrolls in the narrow layout and
+// the detail pane does in the wide one, so both are reset.
+function paneScrollTop(detailId) {
+  $('stage').scrollTop = 0;
+  $(detailId).scrollTop = 0;
+}
+// Marks the list row of the open item. The rows are rebuilt on every state push and
+// set the mark themselves; these two keep the mark right between pushes.
+// When the open item has no row (a suite's step, with suite steps hidden), the
+// fallback row is marked instead, so something in the list still says where you are.
+function markSelectedRow(listId, id, fallbackId) {
+  const list = $(listId);
+  if (!list) return;
+  const rows = [...list.querySelectorAll('[data-id]')];
+  const want = id && rows.some((r) => r.dataset.id === id) ? id : (fallbackId || null);
+  for (const r of rows) r.classList.toggle('selected', !!want && r.dataset.id === want);
+}
+function pbcMarkSelected() { markSelectedRow('pbc-list', pbcDetailId, pbcBackTo); }
+function tkMarkSelected() { markSelectedRow('tk-list', tkDetailId); }
+if (!POPOUT && typeof ResizeObserver === 'function') {
+  new ResizeObserver(() => {
+    const wide = $('stage').clientWidth >= SPLIT_MIN_STAGE_PX;
+    if (wide === splitWide()) return;
+    document.body.classList.toggle('stage-wide', wide);
+    applyPlaybookSplit();
+    applyTicketSplit();
+  }).observe($('stage'));
 }
 
 // ---- Playbook detail: the full guide plus its files, opened from a Library row ----
 let pbcDetailId = null;
 let pbcBackTo = null; // suite id to return to when viewing one of its members
+// Every open and close takes a number, so a read that lands after a newer click (or
+// after the item was closed) is dropped. With the list beside the item in the
+// two-pane layout, a second click can start before the first read comes back.
+let pbcDetailSeq = 0;
 
-async function openPlaybookDetail(id) {
+// `fromSuite` is the suite whose member button opened this, and is what Back climbs
+// to. A row in the list opens with none, so a stale suite from an earlier open can
+// never be where Back goes.
+async function openPlaybookDetail(id, { fromSuite = null } = {}) {
+  const seq = ++pbcDetailSeq;
   const pb = await window.cockpit.playbookRead(id);
+  if (seq !== pbcDetailSeq) return;
   if (!pb || !pb.meta) return;
   if (!state || !state.playbookMode) return; // the Center was left during the read
+  pbcBackTo = fromSuite;
   pbcDetailId = id;
-  $('stage').scrollTop = 0;
   $('pbc-d-title').textContent = pb.meta.title || id;
   $('pbc-d-summary').textContent = pb.meta.summary || '';
   const tags = $('pbc-d-tags');
@@ -1164,26 +1296,29 @@ async function openPlaybookDetail(id) {
   $('pbc-files-head').textContent = 'Files in this playbook';
   $('pbc-d-files-wrap').hidden = !(pb.files || []).length;
   $('pbc-d-body').innerHTML = mdToHtml(pb.body || '');
-  $('pbc-browse').hidden = true;
-  $('pbc-detail').hidden = false;
+  paneScrollTop('pbc-detail');
+  applyPlaybookSplit();
+  pbcMarkSelected();
 }
 
 function closePlaybookDetail() {
+  pbcDetailSeq++; // a read still out must not reopen what was just closed
   pbcDetailId = null;
   pbcBackTo = null;
-  $('pbc-detail').hidden = true;
-  $('pbc-browse').hidden = false;
+  applyPlaybookSplit();
+  pbcMarkSelected();
 }
 
 // A suite's detail reuses the same pane: meta tags, the ordered member list
 // (each opening that playbook's own detail), then the rendered program.
 async function openCollectionDetail(id) {
+  const seq = ++pbcDetailSeq;
   const col = await window.cockpit.collectionRead(id);
+  if (seq !== pbcDetailSeq) return;
   if (!col || !col.meta) return;
   if (!state || !state.playbookMode) return;
   pbcBackTo = null;
   pbcDetailId = id;
-  $('stage').scrollTop = 0;
   $('pbc-d-title').textContent = col.meta.title || id;
   $('pbc-d-summary').textContent = col.meta.summary || '';
   const tags = $('pbc-d-tags');
@@ -1203,15 +1338,16 @@ async function openCollectionDetail(id) {
     const b = document.createElement('button');
     b.className = 'pbc-file';
     b.textContent = (i + 1) + '. ' + (titles.get(m) || m + ' (missing)');
-    if (titles.has(m)) b.addEventListener('click', () => { pbcBackTo = id; openPlaybookDetail(m); });
+    if (titles.has(m)) b.addEventListener('click', () => openPlaybookDetail(m, { fromSuite: id }));
     else b.disabled = true;
     files.appendChild(b);
   });
   $('pbc-files-head').textContent = 'Member playbooks, in run order';
   $('pbc-d-files-wrap').hidden = !col.meta.members.length;
   $('pbc-d-body').innerHTML = mdToHtml(col.body || '');
-  $('pbc-browse').hidden = true;
-  $('pbc-detail').hidden = false;
+  paneScrollTop('pbc-detail');
+  applyPlaybookSplit();
+  pbcMarkSelected();
 }
 
 // ------------------------------------------------------------------ ticket board
@@ -1522,7 +1658,8 @@ function renderTicketBoard(filter) {
   };
   const addRow = (t) => {
     const row = document.createElement('div');
-    row.className = 'mbx-row tk-row';
+    row.className = 'mbx-row tk-row' + (t.id === tkDetailId ? ' selected' : '');
+    row.dataset.id = t.id;
     const info = document.createElement('div');
     info.className = 'mbx-info';
     const title = document.createElement('span');
@@ -1615,7 +1752,6 @@ async function openTicketDetail(id, { keepScroll = false } = {}) {
   tkDetailUpdated = t.meta.updated || null;
   // A refresh after a state push keeps the operator's place in the ticket. Only
   // a click that opens one jumps back to the top.
-  if (!keepScroll) $('stage').scrollTop = 0;
   $('tk-d-title').textContent = t.meta.id + '  ' + t.meta.title;
   const tags = $('tk-d-tags');
   tags.textContent = '';
@@ -1737,16 +1873,17 @@ async function openTicketDetail(id, { keepScroll = false } = {}) {
     });
   }
   $('tk-d-body').innerHTML = mdToHtml(t.body || '');
-  $('tk-browse').hidden = true;
-  $('tk-detail').hidden = false;
+  if (!keepScroll) paneScrollTop('tk-detail');
+  applyTicketSplit();
+  tkMarkSelected();
 }
 
 function closeTicketDetail() {
   tkDetailSeq++; // a read still out must not reopen what was just closed
   tkDetailId = null;
   tkDetailUpdated = null;
-  $('tk-detail').hidden = true;
-  $('tk-browse').hidden = false;
+  applyTicketSplit();
+  tkMarkSelected();
 }
 
 // ---------------------------------------------------------- Microsoft sign-in
@@ -4524,6 +4661,7 @@ function renderProfileList() {
 }
 
 function openProfilePopover() {
+  closeMorePop(); // they share a backdrop; the keyboard can reach this chip while that menu is up
   // A save still on its way to main means state has not caught up with it
   // yet, so the copy the menu last showed is the newer of the two.
   if (!ppView || !ppInFlight) ppView = ppViewFrom(state);
@@ -4922,8 +5060,12 @@ $('nav-reload').addEventListener('click', () => {
   else window.cockpit.nav('reload');
 });
 $('btn-fill').addEventListener('click', () => window.cockpit.fillSignin());
-$('copy-url').addEventListener('click', () => window.cockpit.copyUrl());
-$('open-ext').addEventListener('click', () => window.cockpit.openExternal());
+// Both live in the More menu now, which closes as the action is taken.
+$('more-toggle').addEventListener('click', () => {
+  if ($('more-pop').hidden) openMorePop(); else closeMorePop();
+});
+$('copy-url').addEventListener('click', () => { closeMorePop(); window.cockpit.copyUrl(); });
+$('open-ext').addEventListener('click', () => { closeMorePop(); window.cockpit.openExternal(); });
 $('addr').addEventListener('keydown', (e) => {
   if (e.key === 'Enter') { e.preventDefault(); window.cockpit.browserNavigate($('addr').value); $('addr').blur(); }
 });
@@ -4956,7 +5098,7 @@ document.addEventListener('keydown', (e) => {
     // edit modal close themselves before the press gets here and say so with
     // preventDefault.
     const up = (id) => { const el = $(id); return !!el && !el.hidden; };
-    const layerUp = e.defaultPrevented || up('viewer-backdrop') || up('pn-panel') || up('profile-pop') || up('update-pop')
+    const layerUp = e.defaultPrevented || up('viewer-backdrop') || up('pn-panel') || up('profile-pop') || up('update-pop') || up('more-pop')
       || up('hist-pop') || up('pb-pop') || up('claude-pop');
     voiceEscape(); // a recording or transcription in progress is dropped
     // Edit mode is a step inside the profile menu, so Escape steps back out of
@@ -4968,6 +5110,7 @@ document.addEventListener('keydown', (e) => {
     }
     closeProfilePopover();
     closeUpdatePop();
+    closeMorePop();
     closePatchNotes();
     closeViewer();
     // The assistant's popovers sit over a backdrop that stops only the mouse,
@@ -4984,11 +5127,46 @@ document.addEventListener('keydown', (e) => {
 
 let paletteItems = [];
 let paletteSel = 0;
+// 'portals' (Ctrl+K) or 'profiles' (Ctrl+Shift+P). The palette is one overlay with
+// one input; the mode says what its rows are and what choosing one does.
+let paletteMode = 'portals';
 
-function openPalette() {
+// The profiles used most recently, newest first, kept across restarts so the first
+// Ctrl+Shift+P after a launch already knows where the operator was. Only ids are
+// stored, and recordRecent drops anything else read back (recent-profiles.js).
+const RECENT_PROFILES_KEY = 'recentProfiles';
+function loadRecentProfiles() {
+  try { return recordRecent(JSON.parse(localStorage.getItem(RECENT_PROFILES_KEY) || '[]'), null); } catch { return []; }
+}
+let recentProfiles = loadRecentProfiles();
+function noteRecentProfile(id) {
+  const next = recordRecent(recentProfiles, id);
+  if (next.join('|') === recentProfiles.join('|')) return;
+  recentProfiles = next;
+  try { localStorage.setItem(RECENT_PROFILES_KEY, JSON.stringify(next)); } catch {}
+}
+
+function openPalette(mode) {
   // Not over the favorites editor: a portal picked there opens under the
   // dialog, and one that needs a tenant name asks for it in a second dialog.
   if (!state || favEditor) return;
+  if (mode === 'profiles') {
+    // Switching profile is a main-window action, so the popped-out assistant never offers it.
+    if (POPOUT) return;
+    // Nor over a dialog that belongs to one profile (the profile editor, working notes,
+    // the calendar editor, favorites): a switch under it would change which profile its
+    // fields and its Save are for. Portal picks have no such problem.
+    if (['modal-backdrop', 'notes-editor-backdrop', 'cal-editor-backdrop', 'fav-backdrop'].some((id) => $(id) && !$(id).hidden)) return;
+  }
+  const next = mode === 'profiles' ? 'profiles' : 'portals';
+  // Moving between the two while the palette is up ends a spoken portal jump, which
+  // was listening for portal names and would otherwise answer into the wrong list.
+  if (!$('palette-backdrop').hidden && paletteMode !== next) voicePaletteClosed();
+  paletteMode = next;
+  const label = paletteMode === 'profiles' ? 'Switch to a profile' : 'Jump to a portal';
+  $('palette').setAttribute('aria-label', label);
+  $('palette-input').placeholder = label + '...';
+  $('palette-input').setAttribute('aria-label', label);
   setModal('palette', true); // hide the active portal view behind the palette
   $('palette-backdrop').hidden = false;
   $('palette-input').value = '';
@@ -5001,7 +5179,64 @@ function closePalette() {
   setModal('palette', false);
   voicePaletteClosed(); // a portal jump still in progress goes with it
 }
+// What choosing a row does: a profile row switches to that profile (main moves to its
+// cloud too), a portal row opens the portal.
+function paletteChoose(item) {
+  if (!item) return;
+  if (item.kind === 'profile') window.cockpit.selectProfile(item.id);
+  else window.cockpit.openPortal(item.id);
+  closePalette();
+}
+// Short words for the run status a profile row can carry; the profile menu has the long form.
+const PAL_RUN_TEXT = { approval: 'needs approval', working: 'working', done: 'finished', error: 'stopped' };
+function renderProfileRows(q) {
+  const list = $('palette-list');
+  const cloudNames = {};
+  for (const c of state.clouds || []) cloudNames[c.id] = c.name;
+  const panelOpen = !!(state.dashboardMode || state.ticketMode || state.playbookMode || state.emailMode);
+  paletteItems = quickSwitchRows({
+    recent: recentProfiles,
+    profiles: state.ticketProfiles,
+    currentId: state.profile.id,
+    panelOpen,
+    hidden: (state.profileMenu && state.profileMenu.hidden) || {},
+    query: q,
+    cloudNames,
+  }).map((r) => ({ ...r, kind: 'profile' }));
+  paletteSel = 0;
+  list.textContent = '';
+  if (!paletteItems.length) {
+    const none = document.createElement('div');
+    none.className = 'pal-empty';
+    none.textContent = q ? 'No profile matches.' : 'No other profile to switch to.';
+    list.appendChild(none);
+    return;
+  }
+  paletteItems.forEach((p, i) => {
+    const row = document.createElement('div');
+    row.className = 'pal-item' + (i === 0 ? ' sel' : '');
+    const name = document.createElement('span');
+    name.className = 'pal-name';
+    name.textContent = p.name;
+    const cat = document.createElement('span');
+    cat.className = 'pal-cat';
+    cat.textContent = p.cloudName;
+    row.append(name, cat);
+    // What is going on in that profile, so the operator is not surprised on arrival.
+    const run = profileRunStatus(p.id);
+    const note = p.id === state.profile.id ? 'current' : (run ? PAL_RUN_TEXT[run] : '');
+    if (note) {
+      const o = document.createElement('span');
+      o.className = 'pal-open';
+      o.textContent = note;
+      row.appendChild(o);
+    }
+    row.addEventListener('click', () => paletteChoose(p));
+    list.appendChild(row);
+  });
+}
 function renderPalette(q) {
+  if (paletteMode === 'profiles') { renderProfileRows(q); return; }
   // Every word must appear somewhere in the name, short label, category or id
   // (paletteMatch, in voice.js), so a spoken 'intune admin' and a typed
   // 'endpoint devices' both find their rows.
@@ -5025,7 +5260,7 @@ function renderPalette(q) {
       o.textContent = 'open';
       row.appendChild(o);
     }
-    row.addEventListener('click', () => { window.cockpit.openPortal(p.id); closePalette(); });
+    row.addEventListener('click', () => paletteChoose(p));
     list.appendChild(row);
   });
 }
@@ -5045,15 +5280,16 @@ $('palette-input').addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowUp') { e.preventDefault(); movePalette(-1); }
   else if (e.key === 'Enter') {
     e.preventDefault();
-    const p = paletteItems[paletteSel];
-    if (p) { window.cockpit.openPortal(p.id); closePalette(); }
+    paletteChoose(paletteItems[paletteSel]);
   }
 });
 $('palette-backdrop').addEventListener('click', (e) => { if (e.target.id === 'palette-backdrop') closePalette(); });
 document.addEventListener('keydown', (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+  if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); openPalette('profiles'); }
 });
 window.cockpit.onCommandPalette(() => openPalette());
+window.cockpit.onProfileQuickSwitch(() => openPalette('profiles'));
 
 // Ctrl+R, F5 and the toolbar's reload with no portal on screen: on the
 // Dashboard, read TASKS.md (and calendar.json beside it) and the mailbox
@@ -5670,6 +5906,7 @@ $('up-history').addEventListener('click', openPatchHistory);
 // The backdrop is shared with the profile popover; each close is a no-op when
 // its own popover is already down.
 $('pop-backdrop').addEventListener('click', closeUpdatePop);
+$('pop-backdrop').addEventListener('click', closeMorePop);
 $('pn-backdrop').addEventListener('click', closePatchNotes);
 $('pn-close').addEventListener('click', closePatchNotes);
 // The first-open card. Both ways out record that this build has been seen, so
@@ -5718,6 +5955,10 @@ window.cockpit.onState((s) => {
   if (modalCtx && !$('modal-backdrop').hidden) renderVaultFields();
   const profileChanged = state.profile.id !== lastProfileId;
   lastProfileId = state.profile.id;
+  // A profile counts as used while it is the one at work: not for the Mailboxes
+  // workspace, and not while the Dashboard or a Center is showing, when state.profile is
+  // only the tenant that was last on screen and "previous profile" would be wrong.
+  if (!POPOUT && !state.profile.kind && !(state.dashboardMode || state.ticketMode || state.playbookMode || state.emailMode)) noteRecentProfile(state.profile.id);
   // The engine belongs to the profile too, read on EVERY push so a change made
   // in the other window is followed here. Do this FIRST: the conversation load
   // further down reads the select, so setting it here is what makes the

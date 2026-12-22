@@ -32,8 +32,8 @@
   --success: #6bb700;   /* a check that passed, a ticket ready to run */
   --skew: 0deg;
   --bar-h: 44px;
-  --strip-h: 48px;
-  --banner-h: 92px;
+  --strip-h: 36px;
+  --banner-h: 80px;
   --disp: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --body: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: "Cascadia Mono", Consolas, monospace;
@@ -168,6 +168,24 @@ button { font-family: inherit; cursor: pointer; }
   color: var(--amber);
 }
 #profile-chip .pc-caret { color: var(--fg-mute); font-size: 11px; }
+/* How many other profiles have an assistant working: a small grey count with a dot,
+   static and not the amber attention dot, because a run going needs nothing from you.
+   flex: none so a narrow bar shortens the name, never the count. */
+#profile-chip .pc-run {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 16px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--panel-3);
+  color: var(--fg-dim);
+  font-size: 11px;
+  line-height: 16px;
+  font-variant-numeric: tabular-nums;
+}
+#profile-chip .pc-run::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: var(--fg-mute); }
 
 /* The per-mailbox capability switches: drafting, calendar and calendar edits.
    Deliberately plain: they sit beside Remove and are the operator's own
@@ -198,7 +216,7 @@ button { font-family: inherit; cursor: pointer; }
 #dashboard-panel h1 { font-family: var(--disp); font-weight: 700; font-size: 30px; letter-spacing: 0.5px; margin-bottom: 8px; }
 /* The operator's call: the description runs the full width of the pane rather
    than leaving the space beside it empty. */
-#dashboard-panel > .mbx-sub { max-width: none; }
+#dashboard-panel .panel-intro > .mbx-sub { max-width: none; }
 
 /* One column: the task tracker (with the tickets laid out inside it), then the
    calendar with its controls and problem lines. */
@@ -774,6 +792,9 @@ button { font-family: inherit; cursor: pointer; }
 
 /* nav cluster */
 #nav-cluster { display: flex; align-items: center; gap: 2px; }
+/* The More menu is two short actions, so it does not need the profile menu's width. */
+#more-pop { min-width: 200px; }
+#more-toggle { font-size: 18px; line-height: 1; padding-bottom: 5px; }
 .nav-sep { width: 1px; height: 20px; background: var(--edge); margin: 0 6px; }
 .iconbtn {
   border: none;
@@ -1042,6 +1063,32 @@ body:not(.popout):has(> #assistant:not([hidden])) #stage { right: var(--panel-w)
 #mailbox-panel { max-width: 760px; margin: 0 auto; padding: 56px 40px 40px; }
 #mailbox-panel h1 { font-family: var(--disp); font-weight: 700; font-size: 30px; letter-spacing: 0.5px; margin-bottom: 8px; }
 .mbx-sub { color: var(--fg-dim); font-size: 15px; max-width: 640px; margin-bottom: 28px; line-height: 1.5; }
+/* The explanatory paragraph at the top of a Center or pane, folded away until it
+   is asked for: it is read once and after that only pushes the content down.
+   A native details element, so it needs no script: it starts closed when the app
+   opens and keeps whatever state the operator leaves it in while the app runs,
+   because the panels are shown and hidden, not redrawn. The paragraph inside
+   keeps its own class and look. */
+.panel-intro { margin-bottom: 18px; }
+/* A line kept in view above the fold because it explains something on screen the
+   operator could take for a fault, as the Dashboard's hidden meeting subjects. */
+.panel-intro-note { color: var(--fg-dim); font-size: 13px; line-height: 1.45; margin: 0 0 10px; }
+.panel-intro > summary {
+  display: inline-block;
+  cursor: pointer;
+  list-style: none;
+  color: var(--fg-mute);
+  font-size: 12.5px;
+  border-radius: 4px;
+  padding: 2px 4px;
+  margin-left: -4px;
+}
+.panel-intro > summary::-webkit-details-marker { display: none; }
+.panel-intro > summary::before { content: "\25B8"; display: inline-block; width: 1.1em; }
+.panel-intro[open] > summary::before { content: "\25BE"; }
+.panel-intro > summary:hover { color: var(--fg-dim); }
+.panel-intro > summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.panel-intro[open] > p { margin-top: 8px; margin-bottom: 6px; }
 #mbx-list { display: flex; flex-direction: column; gap: 8px; margin-bottom: 28px; }
 .mbx-empty { color: var(--fg-mute); font-size: 14px; }
 .mbx-row { display: flex; align-items: center; gap: 12px; background: var(--panel-2); border: 1px solid var(--edge); border-radius: 8px; padding: 12px 14px; }
@@ -1196,6 +1243,39 @@ body:not(.popout):has(> #assistant:not([hidden])) #stage { right: var(--panel-w)
 #tk-list .mbx-row:hover { background: var(--panel-3); }
 #tk-back { margin-bottom: 14px; }
 #tk-d-tags { margin-bottom: 18px; }
+/* ---- Two-pane Centers -------------------------------------------------------
+   The Playbook and Ticket Centers show the list on the left and the open item on
+   the right when the stage is wide enough. app.js sets body.stage-wide from the
+   stage's own width, not the window's, because the assistant panel takes a large
+   share of the window and a window query would say "wide" when the stage is not.
+   Narrower, nothing below applies and the Centers behave as they always did: the
+   list, then the item with a Back button.
+   :not([hidden]) on the panels is deliberate: a display rule here would beat the
+   user-agent [hidden] rule and leave a Center on screen after it was left. */
+body.stage-wide #playbook-panel:not([hidden]),
+body.stage-wide #ticket-panel:not([hidden]) {
+  max-width: 1800px;
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(340px, 440px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 32px;
+}
+/* Each side scrolls on its own, so reading a long guide never moves the list. */
+body.stage-wide #pbc-browse, body.stage-wide #pbc-detail,
+body.stage-wide #tk-browse, body.stage-wide #tk-detail {
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 8px;
+}
+body.stage-wide #pbc-detail, body.stage-wide #tk-detail { border-left: 1px solid var(--edge); padding-left: 32px; }
+/* app.js hides Back in the two-pane layout, where the list is already beside the item. */
+#pbc-back.split-hidden, #tk-back.split-hidden { display: none; }
+.split-empty { display: none; color: var(--fg-mute); font-size: 14px; padding-top: 12px; }
+.no-selection > .split-empty { display: block; }
+.no-selection > :not(.split-empty) { display: none; }
+/* The row of the open item, in the list beside it. */
+#pbc-list .mbx-row.selected, #tk-list .mbx-row.selected { background: var(--amber-glow); border-color: var(--amber-line); }
 .mbx-tag.tk-working { color: var(--amber-2); }
 .mbx-tag.tk-ready { color: var(--success); }
 .mbx-tag.tk-blocked { color: var(--danger); }
@@ -1613,10 +1693,34 @@ body.resizing-ns, body.resizing-ns * { cursor: ns-resize !important; }
 .asst-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 9px; }
 .asst-status { flex: 1 1 0; min-width: 0; font-size: 12px; color: var(--fg-mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .asst-actions .btn-primary, .asst-actions .btn-ghost { padding: 8px 12px; }
+/* Attach and Dictate as icons: a fixed square, so they cost 36px each, not a word. */
+.asst-actions .asst-icon { flex: none; width: 36px; padding: 8px 0; text-align: center; font-size: 15px; line-height: 1.2; }
 .asst-actions #asst-compact { padding: 8px 10px; }
 /* Primary/contextual actions keep their labels intact and stay on the right. */
 .asst-actions #asst-send, .asst-actions #asst-stop { flex: none; }
 .asst-actions #asst-send { margin-left: auto; }
+/* The mode picker in the action row. Auto-run is the one mode that can change a
+   tenant without a card, so it is the only one drawn loudly: the picker and the
+   message box take the warning colour for as long as it is on. Read-only is
+   drawn quiet. paintAssistantMode in assistant-panel.js sets data-mode. */
+.asst-mode-pick { display: flex; flex: 0 1 auto; min-width: 0; }
+.asst-mode-pick select {
+  min-width: 0;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  background: var(--panel-2);
+  color: var(--fg);
+  border: 1px solid var(--edge);
+  border-radius: 5px;
+  padding: 7px 8px;
+  font-family: var(--body);
+  font-size: 13px;
+}
+.asst-mode-pick select:focus { outline: none; border-color: var(--amber); }
+#assistant[data-mode="read"] .asst-mode-pick select { color: var(--fg-mute); }
+#assistant[data-mode="auto"] .asst-mode-pick select { border-color: var(--warn); color: var(--warn); }
+#assistant[data-mode="auto"] #asst-input,
+#assistant[data-mode="auto"] #asst-input:focus { border-color: var(--warn); }
 
 /* session context meter (usage, not cost) */
 /* Author display beats the UA [hidden] rule, so hiding needs its own rule.
@@ -2072,6 +2176,7 @@ body.popout #asst-attachments { max-width: 1140px; margin-left: auto; margin-rig
 .pal-name { flex: 1; font-size: 14.5px; }
 .pal-cat { font-size: 11px; color: var(--fg-mute); text-transform: uppercase; letter-spacing: 0.5px; }
 .pal-open { font-size: 11px; color: var(--amber-2); }
+.pal-empty { padding: 14px 16px; font-size: 13.5px; color: var(--fg-mute); }
 
 /* ============================== profile popover ============================== */
 .pop-backdrop { position: fixed; inset: 0; z-index: 18; }
@@ -2585,7 +2690,9 @@ body.popout #asst-attachments { max-width: 1140px; margin-left: auto; margin-rig
 .v-level-fill { display: block; height: 100%; width: 0; background: var(--fg-mute); }
 .v-level-fill.heard { background: var(--amber); }
 #palette-voice .v-stop { margin-left: auto; padding: 3px 12px; font-size: 12px; }
-#asst-mic.listening { border-color: var(--amber); color: var(--amber); }
+/* The microphone is an emoji, which ignores color, so the listening state is
+   carried by the border and a filled background as well. */
+#asst-mic.listening { border-color: var(--amber); color: var(--amber); background: var(--amber-glow); }
 
 /* On a message whose words were dictated, beside the queued tag. */
 .v-tag {
@@ -2903,3 +3010,58 @@ mark.find-hit.cur { background: var(--amber); color: #fff; }
 .hist-status[hidden] { display: none; }
 .pop-action .hist-snip { display: block; font-size: 11px; color: var(--fg-dim); margin-top: 3px; overflow-wrap: anywhere; }
 .pop-action .hist-snip mark { background: rgba(255, 214, 0, 0.3); color: inherit; border-radius: 2px; }
+
+/* ============================ narrow windows ============================
+   The bar is the window's title bar, and Windows draws the caption buttons over
+   its right edge (the bar is limited to titlebar-area-width, which leaves them out),
+   so a 1440px window has about 1300px of bar. Everything in it adds up to more than
+   that below ~1600px, and without these rules the right-hand controls (Assistant,
+   back, forward, reload, Fill sign-in, More) were pushed off the end, and the cloud
+   names wrapped onto two lines. Measured by laying the real page out at each width,
+   with the caption buttons taken off: nothing clips or wraps at any of 1000, 1040,
+   1100, 1180, 1200, 1260, 1300, 1380, 1440, 1600, 1800 or 1920px (1000px is the
+   window's minimum, and tight: the profile chip shows only its first letters).
+   Kept at the END of the file on purpose, so these
+   win over the base rules without needing more specific selectors. */
+.cloud-seg, .pbc-seg { white-space: nowrap; }
+@media (max-width: 1800px) {
+  .brand-word { display: none; }
+  #bar { gap: 10px; }
+  .nav-sep { display: none; }
+}
+@media (max-width: 1600px) {
+  .cloud-seg { padding: 0 8px 0 15px; letter-spacing: 0.8px; font-size: 10.5px; }
+  .pbc-seg { padding: 0 8px 0 20px; letter-spacing: 0.8px; font-size: 10.5px; }
+  #profile-chip { max-width: 170px; }
+  .ctl { padding: 0 9px; }
+  #bar { gap: 8px; }
+}
+@media (max-width: 1380px) {
+  #profile-chip { max-width: 130px; }
+  .cloud-seg { padding: 0 6px 0 14px; letter-spacing: 0.4px; }
+  .pbc-seg { padding: 0 6px 0 18px; letter-spacing: 0.4px; }
+  #bar { gap: 6px; padding: 0 8px; }
+}
+/* The Assistant button keeps its star and its tooltip and loses the word, which is
+   all the room that is left; font-size 0 collapses the text and the star sets its own. */
+@media (max-width: 1260px) {
+  #brand { display: none; }
+  #assistant-toggle { font-size: 0; padding: 0 9px; }
+  #assistant-toggle .at-spark { font-size: 14px; }
+}
+@media (max-width: 1180px) {
+  #profile-chip { max-width: 100px; }
+  /* The running count sheds its own width first, so the profile name keeps its room. */
+  #profile-chip .pc-run { padding: 0 4px; min-width: 14px; }
+  #profile-chip .pc-run::before { display: none; }
+  .cloud-seg, .pbc-seg { font-size: 9.5px; letter-spacing: 0.2px; }
+  .cloud-seg { padding: 0 5px 0 13px; }
+  .pbc-seg { padding: 0 5px 0 16px; }
+  #bar button.iconbtn { width: 24px; }
+}
+@media (max-width: 1080px) {
+  #profile-chip { max-width: 64px; }
+  /* At the minimum window there is only room for the name; the tooltip still says who is working. */
+  #profile-chip .pc-run { display: none; }
+  #bar { gap: 4px; }
+}
