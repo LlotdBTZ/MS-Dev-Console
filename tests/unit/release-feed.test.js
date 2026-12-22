@@ -111,11 +111,19 @@ test('a missing token reads as sign in to gh in the update chip', () => {
   assert.match(s.message, /gh auth login/);
 });
 
-test('a 404 from the private feed points at the gh account, and never shows GitHub\'s text', () => {
+// The public feed sends no token, so a 404 there is never a gh account
+// problem: it means no full release is published (none yet, or the latest one
+// pulled to a prerelease). Pointing at gh would send the user after a fix that
+// does nothing.
+test('a 404 from the public feed says no release is published, not to sign in to gh, and never shows GitHub\'s text', () => {
   const s = new UpdateState({ current: '3.7.17', supported: true });
-  s.failed(new Error('Unable to find latest version on GitHub (https://api.github.com/repos/LlotdBTZ/flightdeck/releases/latest), please ensure a production release exists: HttpError: 404 \n"set-cookie": "secret"'));
-  assert.match(s.message, /account that owns the releases.*gh auth status/);
+  s.failed(new Error('Unable to find latest version on GitHub (https://api.github.com/repos/LlotdBTZ/MS-Dev-Console/releases/latest), please ensure a production release exists: HttpError: 404 \n"set-cookie": "secret"'));
+  assert.match(s.message, /no published release/);
+  assert.doesNotMatch(s.message, /gh |GitHub CLI|account/);
   assert.doesNotMatch(s.message, /api\.github\.com|set-cookie|secret/);
+  const t = new UpdateState({ current: '3.7.17', supported: true });
+  t.failed(new Error('Unable to find latest version on GitHub, please ensure a production release exists'));
+  assert.equal(t.message, s.message, 'the text-only form reads the same');
 });
 
 // The update download sends the gh token to api.github.com, and GitHub answers
