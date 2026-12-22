@@ -2,6 +2,8 @@
 
 A windowed desktop workspace for Microsoft admin portals across Commercial and GCC High clouds, plus AWS and Google Cloud consoles, with an embedded AI assistant per profile. It hosts every admin portal in one window, signs you in once per profile, keeps each customer tenant fully isolated, and puts an assistant (Claude, OpenAI Codex, or a model of your choice) next to every tenant that can act through Microsoft Graph, Azure Resource Manager, and Exchange PowerShell with your approval.
 
+**Download:** [the latest Windows installer](https://github.com/LlotdBTZ/MS-Dev-Console/releases/latest). See Install below.
+
 This is a fork, shown in the app as **Microsoft Dev Console**, maintained by Joseph Muell. Development happens in a private fork; this public copy is refreshed from it after each published release (the version is in `package.json`, the changes in CHANGELOG.md). It has the app's full source, but the maintainer's playbook library is not included: the `playbooks` folder holds only a few format examples (see playbooks/README.md). The app is not made or endorsed by Microsoft.
 
 Based on [Flightdeck](https://github.com/jadenentropex/flightdeck-releases) by Jaden Mickley, used under the MIT license. The original work and its copyright remain his; this fork's changes are listed in CHANGELOG.md and DEVELOPMENT.md.
@@ -214,11 +216,13 @@ SECURITY.md is the threat model: what is protected, from whom, the controls at e
 
 ## Install
 
-This public copy publishes no releases. Build an installer from source:
+**[Download the latest installer](https://github.com/LlotdBTZ/MS-Dev-Console/releases/latest)** (Windows, x64).
 
-1. Follow Build from source below (including the speech-to-text files), then run `npm run dist`.
-2. Run the installer it writes to `dist` (`Microsoft-Dev-Console-Setup-<version>.exe`). It installs per-user (no admin rights needed) and adds Start menu and desktop shortcuts.
-3. Launch it, create a profile for a tenant, and open a portal.
+1. On the release page, under Assets, download `Microsoft-Dev-Console-Setup-<version>.exe`.
+2. Run it. It installs per-user (no admin rights needed) and adds Start menu and desktop shortcuts.
+3. Launch it, create a profile for a tenant, and open a portal. From then on it updates itself (see Updates).
+
+To build the installer yourself instead, follow Build from source below (including the speech-to-text files), then run `npm run dist` and run the installer it writes to `dist`.
 
 Builds are unsigned by decision (docs/DECISIONS.md, The installer stays unsigned), so Windows SmartScreen may warn that the publisher is unrecognized on first install; choose More info then Run anyway. The fork installs as Microsoft Dev Console, with its own data folder (`%APPDATA%\Flightdeck Dev`), so it runs beside an installed upstream Flightdeck without sharing profiles or sign-ins.
 
