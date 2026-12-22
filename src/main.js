@@ -243,7 +243,7 @@ function openWebLink(url) {
 }
 const { createTaskWatcher } = require('./task-watcher');
 const { createServiceHealth, wireServiceHealthIpc } = require('./service-health');
-const { readGhToken, feedWithToken, NO_TOKEN: RELEASE_NO_TOKEN } = require('./release-feed');
+const { FEED: RELEASE_FEED, readGhToken, feedWithToken, NO_TOKEN: RELEASE_NO_TOKEN } = require('./release-feed');
 const { execFile, execFileSync, spawn } = require('child_process');
 const fs = require('fs');
 const { pathToFileURL } = require('url');
@@ -1856,10 +1856,10 @@ const UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 
 // Whether this build has a release feed to check. electron-builder writes
 // resources/app-update.yml only when package.json configures `publish`, which
-// this fork now does: its own private GitHub releases (src/release-feed.js,
-// published by scripts/release.js). runUpdateCheck sets the feed again with a
-// token at each check, so the file is the on switch here, not the source of
-// the token. A build without it (publish: null, or an unpackaged run) is
+// this copy now does: its own public GitHub releases (src/release-feed.js,
+// published by scripts/release.js). runUpdateCheck sets the feed itself (with a
+// token only for a private repository), so the file is the on switch here, not
+// the source of the feed. A build without it (publish: null, or an unpackaged run) is
 // treated as having no updates: no chip, no checks, rather than a chip that
 // reads "Update check failed" every hour.
 function hasUpdateFeed() {
@@ -1990,12 +1990,14 @@ function runUpdateCheck({ manual = false, retry = false } = {}) {
   // would otherwise arm it for the download's own failure, which would then be
   // swallowed as a blip.
   if (!retry) updateRetry.armed = true;
-  // The releases are on the operator's private repository, read with the
-  // GitHub CLI's token, fetched fresh for each check and never stored
-  // (src/release-feed.js). The feed is set again only when the token changed,
-  // so a download already running keeps its provider.
-  readGhToken({ execFile, log: (line) => appendDiag(line) }).then((token) => {
-    if (!token) {
+  // Public releases are read with no token, so gh is never asked for one; the
+  // feed is set once, and a download already running keeps its provider.
+  // Releases on a private repository are read with the GitHub CLI's token,
+  // fetched fresh for each check and never stored (src/release-feed.js). That
+  // feed is set again only when the token changed, for the same reason.
+  const tokenFor = RELEASE_FEED.private ? readGhToken({ execFile, log: (line) => appendDiag(line) }) : Promise.resolve('');
+  tokenFor.then((token) => {
+    if (RELEASE_FEED.private && !token) {
       updateRetry.armed = false;
       updateState.failed(new Error(RELEASE_NO_TOKEN));
       if (win && !win.isDestroyed()) pushState();
@@ -2014,7 +2016,8 @@ function runUpdateCheck({ manual = false, retry = false } = {}) {
     }
   });
 }
-// The token the update feed was last set with (see runUpdateCheck). Memory only.
+// The token the update feed was last set with (see runUpdateCheck), '' for a
+// public feed, null until the feed is first set. Memory only.
 let updateFeedToken = null;
 
 // ---------------------------------------------------------------- patch notes

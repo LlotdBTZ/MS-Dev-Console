@@ -12,6 +12,7 @@
 // the downloaded build IS the latest; letting that reset the chip to "up to
 // date" would strand an update the operator still has to restart to apply.
 'use strict';
+const { FEED } = require('./release-feed');
 
 // Numeric, not lexical. This app has shipped both 2.9.0 and 2.10.0, and a
 // string compare puts 2.9.0 second, which would offer a downgrade as an update.
@@ -49,13 +50,22 @@ function pct(value) {
 //
 // The detail is not lost; it goes to the console and the diagnostic log, where
 // it belongs.
+//
+// What a 404 means depends on the feed (src/release-feed.js). A private
+// repository answers 404, not 403, to an account that cannot see it, so there
+// a 404 most often means the GitHub CLI is signed in as someone else, and that
+// is what the operator can fix. A public feed sends no token, so a 404 there
+// means there is no full release to read: none published yet, or the latest
+// one marked a prerelease while a bad version is pulled (docs/ROLLBACK.md).
+// Telling that user to sign in to gh would send them after a fix that does
+// nothing.
+const NOT_FOUND_REASON = FEED.private
+  ? 'GitHub found no release this account can read. Updates need the GitHub CLI signed in as the account that owns the releases (check with gh auth status), then use Check for updates.'
+  : 'GitHub has no published release to update from right now. Microsoft Dev Console will check again within the hour, or use Check for updates.';
 const HTTP_REASON = [
   [/\b(50[0-9]|429)\b/, 'GitHub is not answering right now. Microsoft Dev Console will try again by itself, or use Check for updates.'],
   [/\b40[13]\b/, 'GitHub refused the request. If this keeps happening the releases repository may have changed.'],
-  // The releases are in a private repository, where GitHub answers 404 to an
-  // account that cannot see it, not 403. So a 404 most often means the GitHub
-  // CLI is signed in as someone else, and that is what the operator can fix.
-  [/\b404\b/, 'GitHub found no release this account can read. Updates need the GitHub CLI signed in as the account that owns the releases (check with gh auth status), then use Check for updates.'],
+  [/\b404\b/, NOT_FOUND_REASON],
 ];
 const NETWORK_CODES = /\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|ECONNREFUSED|EHOSTUNREACH|ENETUNREACH|CERT_|UNABLE_TO_VERIFY|self[- ]signed)\b/i;
 

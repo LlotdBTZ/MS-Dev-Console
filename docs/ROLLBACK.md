@@ -18,14 +18,14 @@ In the examples 3.7.50 is the bad version and 3.7.49 the last good one.
 ## 1. Stop it spreading
 
 ```powershell
-gh release edit v3.7.50 --repo LlotdBTZ/flightdeck --prerelease
-gh api repos/LlotdBTZ/flightdeck/releases/latest --jq .tag_name
+gh release edit v3.7.50 --repo LlotdBTZ/MS-Dev-Console --prerelease
+gh api repos/LlotdBTZ/MS-Dev-Console/releases/latest --jq .tag_name
 ```
 
 The second command must print the last good version. The updater reads that same
 "latest" release, which leaves prereleases out.
 
-To undo: `gh release edit v3.7.50 --repo LlotdBTZ/flightdeck --prerelease=false --latest`
+To undo: `gh release edit v3.7.50 --repo LlotdBTZ/MS-Dev-Console --prerelease=false --latest`
 
 ## 2. A copy that has downloaded it but not installed it
 
@@ -56,7 +56,7 @@ Do step 1 first, or the older copy updates itself back within the hour.
 2. Download the last good installer and run it:
 
    ```powershell
-   gh release download v3.7.49 --repo LlotdBTZ/flightdeck --pattern '*.exe' --dir "$env:TEMP\mdc-rollback"
+   gh release download v3.7.49 --repo LlotdBTZ/MS-Dev-Console --pattern '*.exe' --dir "$env:TEMP\mdc-rollback"
    ```
 
 3. Start it and check the version in the version menu, that profiles are there and

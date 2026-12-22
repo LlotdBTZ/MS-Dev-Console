@@ -16,7 +16,7 @@ or a known gap.
 | Sign-ins kept by the CLIs the app runs: Claude and Codex accounts (`.credentials.json`, `auth.json`), Google Cloud (gcloud, `gcloud-signin/<id>`), and the per-profile Azure CLI and AWS CLI folders | Under userData, in each CLI's own format. Flightdeck does **not** encrypt them; whether a CLI does is up to that CLI |
 | Client data: tickets, workspaces, audit logs, evidence, tenant state | The data folder (`Documents\Microsoft Dev Console`, usually OneDrive-synced, `src/data-root.js`) |
 | Tenant configuration itself | The tenants. The agent can change it through gated write tools |
-| The app as it reaches installed copies | Private GitHub releases on LlotdBTZ/flightdeck |
+| The app as it reaches installed copies | Public GitHub releases on LlotdBTZ/MS-Dev-Console |
 
 Client data never goes through GitHub: only app code and playbooks do.
 
@@ -173,7 +173,7 @@ the renderer is still served from `file://` (both in the backlog).
 | Microsoft Graph, ARM, Log Analytics, Exchange, Learn | Requests made for the operator or the agent, in the profile's own cloud |
 | AWS, Google Cloud | Allow-listed posture reads, signed in per profile |
 | Anthropic Remote Control (`src/phone.js`) | A linked conversation, if the operator links one to the Claude mobile app |
-| GitHub (`api.github.com`) | Update checks, with the owner's gh token, held in memory only |
+| GitHub (`github.com`, `api.github.com`) | Update checks and downloads, with no token: the releases are public (src/release-feed.js) |
 | Terraform registry, PowerShell Gallery | Provider and module downloads |
 
 No app telemetry. Audio and transcripts never leave the machine.

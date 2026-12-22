@@ -1,4 +1,4 @@
-// The private release feed (src/release-feed.js) and its one message in the
+// The release feed (src/release-feed.js), public here, and for a private one its one message in the
 // update chip (src/updates.js): the GitHub CLI token is read with a fixed
 // command, refused unless it looks like a token, never logged, and a missing
 // token reads as "sign in to gh", not as a failed check.
@@ -28,11 +28,34 @@ function fakeExec(result, byArgs = {}) {
 const OWNER_ARGS = 'auth token --user LlotdBTZ';
 const ACTIVE_ARGS = 'auth token';
 
-test('the feed is the private fork, and the token rides along only in the object handed over', () => {
-  assert.deepEqual({ ...FEED }, { provider: 'github', owner: 'LlotdBTZ', repo: 'flightdeck', private: true });
-  assert.deepEqual(feedWithToken(TOKEN), { ...FEED, token: TOKEN });
+test('the feed is this public repository, and no token is handed over with it', () => {
+  assert.deepEqual({ ...FEED }, { provider: 'github', owner: 'LlotdBTZ', repo: 'MS-Dev-Console', private: false });
+  assert.deepEqual(feedWithToken(TOKEN), { ...FEED });
+  assert.equal(feedWithToken(TOKEN).token, undefined, 'a public feed never carries a token');
   assert.equal(Object.isFrozen(FEED), true);
   assert.equal(FEED.token, undefined);
+});
+
+// The installer is built with package.json's build.publish (app-update.yml),
+// and each check sets FEED. If they named different repositories, a fresh
+// install and a checked one would update from different places.
+test('the feed matches the repository the installer is built for', () => {
+  const pub = require('../../package.json').build.publish;
+  assert.equal(pub.provider, FEED.provider);
+  assert.equal(pub.owner, FEED.owner);
+  assert.equal(pub.repo, FEED.repo);
+  assert.equal(!!pub.private, FEED.private);
+});
+
+// The scripts that publish, gate and fetch build inputs name the same
+// repository the installed copies update from.
+test('the release scripts name the feed\'s repository', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const want = `const GH_REPO = '${FEED.owner}/${FEED.repo}';`;
+  for (const f of ['release.js', 'signed-in-gate.js', 'vendor.js']) {
+    assert.ok(fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', f), 'utf8').includes(want), f + ' names another repository');
+  }
 });
 
 test('the token is read for the releases\' owner, with no shell, a timeout, and trimmed', async () => {
@@ -88,11 +111,19 @@ test('a missing token reads as sign in to gh in the update chip', () => {
   assert.match(s.message, /gh auth login/);
 });
 
-test('a 404 from the private feed points at the gh account, and never shows GitHub\'s text', () => {
+// The public feed sends no token, so a 404 there is never a gh account
+// problem: it means no full release is published (none yet, or the latest one
+// pulled to a prerelease). Pointing at gh would send the user after a fix that
+// does nothing.
+test('a 404 from the public feed says no release is published, not to sign in to gh, and never shows GitHub\'s text', () => {
   const s = new UpdateState({ current: '3.7.17', supported: true });
-  s.failed(new Error('Unable to find latest version on GitHub (https://api.github.com/repos/LlotdBTZ/flightdeck/releases/latest), please ensure a production release exists: HttpError: 404 \n"set-cookie": "secret"'));
-  assert.match(s.message, /account that owns the releases.*gh auth status/);
+  s.failed(new Error('Unable to find latest version on GitHub (https://api.github.com/repos/LlotdBTZ/MS-Dev-Console/releases/latest), please ensure a production release exists: HttpError: 404 \n"set-cookie": "secret"'));
+  assert.match(s.message, /no published release/);
+  assert.doesNotMatch(s.message, /gh |GitHub CLI|account/);
   assert.doesNotMatch(s.message, /api\.github\.com|set-cookie|secret/);
+  const t = new UpdateState({ current: '3.7.17', supported: true });
+  t.failed(new Error('Unable to find latest version on GitHub, please ensure a production release exists'));
+  assert.equal(t.message, s.message, 'the text-only form reads the same');
 });
 
 // The update download sends the gh token to api.github.com, and GitHub answers

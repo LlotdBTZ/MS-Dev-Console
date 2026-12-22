@@ -4,6 +4,32 @@ Significant design and architecture decisions, newest first. Each entry says
 what was decided, what else was considered, and why. The code comments at the
 places named carry the detail.
 
+## 2026-12-22 - The public copy publishes its own releases
+
+**Decision.** This public repository publishes installers as its own GitHub releases, and
+builds from it update from them, with no token. `FEED` in `src/release-feed.js`,
+`build.publish` in package.json and `GH_REPO` in the three release scripts all name
+`LlotdBTZ/MS-Dev-Console`, and a unit test fails if any of them names another repository,
+so a refresh from the private fork cannot quietly bring its repository back. The
+private-feed code (the gh token read) stays in place, switched off by `private: false`, so
+refreshes merge with few conflicts. Releases keep every gate the private fork has, the
+`smoke:signed-in` commit status included, recorded here by running `npm run smoke:release`
+from this checkout.
+
+**Alternatives considered.**
+- No installer, build from source only: the previous state. It asks every user to build
+  and to assemble the speech-to-text files by hand.
+- Releases without the signed-in gate (public commits differ from the private fork's, so
+  the private fork's pass does not carry over): rejected, because a public installer reaches
+  people the maintainer cannot ask to roll back.
+- Removing the token code here: a smaller file, but every refresh from the private fork
+  would conflict in it.
+
+**Why.** An installer is what someone trying the app needs, and a public feed needs no
+GitHub sign-in on their machine. Builds from this repository and the private fork share the
+app ID and data folder, so installing one over the other replaces it and moves that copy to
+the other feed; the maintainer keeps the private build on their own machine.
+
 ## 2026-12-21 - Layout pass: where the mode lives, two panes, a shorter header
 
 **Decision.** Shipped in 3.7.46.

@@ -30,7 +30,7 @@ The upstream author's build scripts were not recoverable; the setup below was ad
 | `npm run pack` | Builds `dist\win-unpacked\Microsoft Dev Console.exe` (no installer). |
 | `npm run dist` | Builds an NSIS installer in `dist\` (never publishes). |
 | Release workflow | The usual way to release (after `npm run smoke:release` has passed on the commit, see Tests): `gh workflow run release.yml --ref main` (check and build only) or `-f publish=true` (and publish). Runs on GitHub's Windows machines: fetches and checks the speech-to-text files, runs `npm run smoke`, then `npm run release -- --ci` (the gates below and the build); a separate job with the only write token publishes. See `.github/workflows/release.yml`. |
-| `npm run release` | The fallback when GitHub Actions is unavailable. Runs `check`, `lint`, `test`, `npm audit --omit=dev --audit-level=high`, `npm audit signatures` and `node scripts/vendor.js verify`, then builds and publishes the `package.json` version as a release on the private repo, which installed copies update from. `-- --dry-run` builds without publishing. Needs `gh` signed in as the repo's owner (it need not be the active account; the script asks for the owner's token), a clean `main` level with origin, and a CHANGELOG section for the version. |
+| `npm run release` | The fallback when GitHub Actions is unavailable. Runs `check`, `lint`, `test`, `npm audit --omit=dev --audit-level=high`, `npm audit signatures` and `node scripts/vendor.js verify`, then builds and publishes the `package.json` version as a release on this repo, which installed copies update from. `-- --dry-run` builds without publishing. Needs `gh` signed in as the repo's owner (it need not be the active account; the script asks for the owner's token), a clean `main` level with origin, and a CHANGELOG section for the version. |
 
 On GitHub, `.github/workflows/pr-check.yml` runs `check`, `lint`, `test` and both audits on
 each pull request to `main` (Windows runner, no build, no secrets; docs-only PRs skip it).
@@ -47,7 +47,7 @@ Restart the app after editing main-process files; for renderer files, Ctrl+R in 
 | Name shown | Flightdeck | Microsoft Dev Console | Microsoft Dev Console |
 | Data folder (`%APPDATA%\…`) | `Flightdeck` | `Flightdeck-Dev` | `Flightdeck Dev` |
 | App ID | upstream | — | `com.llotdbtz.flightdeck.dev` |
-| Auto-update | from upstream releases | off | from the fork's private GitHub releases, read with the `gh` sign-in (src/release-feed.js) |
+| Auto-update | from upstream releases | off | from this repo's public GitHub releases, with no token (src/release-feed.js) |
 
 The fork is shown as **Microsoft Dev Console**: the window, installer, Start menu entry and every
 message. Only the name on screen changed. These keep the old name, so existing data carries over and

@@ -1,6 +1,12 @@
-// Where Microsoft Dev Console looks for its own updates: the releases of the
-// operator's private fork on GitHub (published by `npm run release`, see
-// scripts/release.js).
+// Where Microsoft Dev Console looks for its own updates: the releases of this
+// public repository on GitHub (published by the Release workflow or `npm run
+// release`, see scripts/release.js).
+//
+// The releases are public, so a check sends no token at all (FEED.private is
+// false, and main.js's runUpdateCheck then never asks gh for one). The token
+// path below is kept as the private fork has it, so a refresh from that fork
+// merges cleanly, and so a copy pointed at a private repository of its own
+// only has to set private: true here and in package.json's build.publish.
 //
 // A private repository's releases need a token to read, and nothing secret is
 // built into the installer. Instead the token is borrowed, at check time, from
@@ -27,7 +33,9 @@
 // reporting a failed check.
 'use strict';
 
-const FEED = Object.freeze({ provider: 'github', owner: 'LlotdBTZ', repo: 'flightdeck', private: true });
+// Must match build.publish in package.json: that is the feed the installer is
+// built with (app-update.yml), this is the one each check sets.
+const FEED = Object.freeze({ provider: 'github', owner: 'LlotdBTZ', repo: 'MS-Dev-Console', private: false });
 const NO_TOKEN = 'ERR_UPDATE_NO_GH_TOKEN';
 const TIMEOUT_MS = 10 * 1000;
 
@@ -82,9 +90,11 @@ async function readGhToken({ execFile, log = () => {}, timeoutMs = TIMEOUT_MS, o
   return null;
 }
 
-// The feed electron-updater's setFeedURL takes, with this check's token.
+// The feed electron-updater's setFeedURL takes: with this check's token for a
+// private repository, and with none for a public one, so a token can never be
+// sent where it is not needed.
 function feedWithToken(token) {
-  return { ...FEED, token };
+  return FEED.private ? { ...FEED, token } : { ...FEED };
 }
 
 module.exports = { FEED, NO_TOKEN, readGhToken, feedWithToken };
