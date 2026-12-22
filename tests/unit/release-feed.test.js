@@ -1,4 +1,4 @@
-// The private release feed (src/release-feed.js) and its one message in the
+// The release feed (src/release-feed.js), public here, and for a private one its one message in the
 // update chip (src/updates.js): the GitHub CLI token is read with a fixed
 // command, refused unless it looks like a token, never logged, and a missing
 // token reads as "sign in to gh", not as a failed check.
@@ -28,11 +28,34 @@ function fakeExec(result, byArgs = {}) {
 const OWNER_ARGS = 'auth token --user LlotdBTZ';
 const ACTIVE_ARGS = 'auth token';
 
-test('the feed is the private fork, and the token rides along only in the object handed over', () => {
-  assert.deepEqual({ ...FEED }, { provider: 'github', owner: 'LlotdBTZ', repo: 'flightdeck', private: true });
-  assert.deepEqual(feedWithToken(TOKEN), { ...FEED, token: TOKEN });
+test('the feed is this public repository, and no token is handed over with it', () => {
+  assert.deepEqual({ ...FEED }, { provider: 'github', owner: 'LlotdBTZ', repo: 'MS-Dev-Console', private: false });
+  assert.deepEqual(feedWithToken(TOKEN), { ...FEED });
+  assert.equal(feedWithToken(TOKEN).token, undefined, 'a public feed never carries a token');
   assert.equal(Object.isFrozen(FEED), true);
   assert.equal(FEED.token, undefined);
+});
+
+// The installer is built with package.json's build.publish (app-update.yml),
+// and each check sets FEED. If they named different repositories, a fresh
+// install and a checked one would update from different places.
+test('the feed matches the repository the installer is built for', () => {
+  const pub = require('../../package.json').build.publish;
+  assert.equal(pub.provider, FEED.provider);
+  assert.equal(pub.owner, FEED.owner);
+  assert.equal(pub.repo, FEED.repo);
+  assert.equal(!!pub.private, FEED.private);
+});
+
+// The scripts that publish, gate and fetch build inputs name the same
+// repository the installed copies update from.
+test('the release scripts name the feed\'s repository', () => {
+  const fs = require('fs');
+  const path = require('path');
+  const want = `const GH_REPO = '${FEED.owner}/${FEED.repo}';`;
+  for (const f of ['release.js', 'signed-in-gate.js', 'vendor.js']) {
+    assert.ok(fs.readFileSync(path.join(__dirname, '..', '..', 'scripts', f), 'utf8').includes(want), f + ' names another repository');
+  }
 });
 
 test('the token is read for the releases\' owner, with no shell, a timeout, and trimmed', async () => {

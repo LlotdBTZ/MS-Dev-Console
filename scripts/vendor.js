@@ -9,7 +9,7 @@
 //   node scripts/vendor.js fetch    download the files, check them, then put
 //                                   them in vendor\whisper
 //
-// fetch reads one zip from a prerelease on the private repo (VENDOR_TAG),
+// fetch reads one zip from a prerelease on this repo (VENDOR_TAG),
 // through the GitHub CLI's own sign-in, or GH_TOKEN in the Release workflow.
 // A prerelease, because installed copies read only the latest full release
 // (src/release-feed.js; electron-updater asks for /releases/latest, which
@@ -24,7 +24,7 @@ const path = require('path');
 const { verifyEngineDir } = require('../src/voice-engine');
 
 const REPO_DIR = path.resolve(__dirname, '..');
-const GH_REPO = 'LlotdBTZ/flightdeck';
+const GH_REPO = 'LlotdBTZ/MS-Dev-Console';
 const VENDOR_DIR = path.join(REPO_DIR, 'vendor', 'whisper');
 const WINDOWS_TAR = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe');
 
@@ -40,7 +40,7 @@ const VENDOR_TAG = 'vendor-whisper-b5130';
 // Windows.
 //
 // gh downloads as the repo's owner, as scripts/release.js does: the operator has
-// several gh accounts, and the active one may not see the private repo. In the
+// several gh accounts, and the active one may not be signed in at all. In the
 // workflow GH_TOKEN is already the job's token and is used as it is.
 function ownerEnv() {
   if (process.env.GH_TOKEN) return process.env;

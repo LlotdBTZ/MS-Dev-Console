@@ -1,4 +1,4 @@
-// Publishes a Microsoft Dev Console release to the operator's private fork on
+// Publishes a Microsoft Dev Console release to this public repository on
 // GitHub, which is where installed copies look for updates (src/release-feed.js).
 //
 //   npm run release              build and publish the version in package.json
@@ -17,7 +17,7 @@
 // npm run lint and npm test pass; no package that ships in the installer has
 // a high or critical advisory; and every installed package matches what the
 // npm registry signed. Then it builds with npm run dist and creates release
-// v<version> on LlotdBTZ/flightdeck with the installer, its blockmap and
+// v<version> on LlotdBTZ/MS-Dev-Console with the installer, its blockmap and
 // latest.yml (what electron-updater reads), and the CHANGELOG section as notes.
 //
 // Uses the GitHub CLI's own sign-in (gh), as the account that owns the repo:
@@ -35,7 +35,7 @@ const path = require('path');
 const signedInGate = require('./signed-in-gate');
 
 const REPO_DIR = path.resolve(__dirname, '..');
-const GH_REPO = 'LlotdBTZ/flightdeck';
+const GH_REPO = 'LlotdBTZ/MS-Dev-Console';
 const CI = process.argv.includes('--ci');
 const DRY = process.argv.includes('--dry-run');
 const NL = String.fromCharCode(10);

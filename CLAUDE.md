@@ -35,8 +35,11 @@ upstream's tests, release scripts and build tooling were not recoverable.
 - `npm run pack` / `npm run dist` - unpacked build / NSIS installer in `dist\` (never publish).
 - Releases are built by the Release workflow (`.github/workflows/release.yml`), started by
   hand on main: `gh workflow run release.yml --ref main` checks and builds only (safe to
-  run any time), `-f publish=true` also publishes the `package.json` version on the
-  private repo, which installed copies update from. Order: raise the version and add its
+  run any time), `-f publish=true` also publishes the `package.json` version on this
+  public repo, which installed copies update from (with no token: src/release-feed.js).
+  The release scripts, the feed and `build.publish` in package.json must all name this
+  repo; a unit test checks it, so a refresh from the private fork that brings its repo
+  name back fails `npm test`. Order: raise the version and add its
   CHANGELOG section (merged to main), `npm run smoke:release` on that main commit (Claude
   may run it when the operator asks for a release and has chosen the TEST tenant; an
   expired sign-in is theirs to renew), then the check-and-build run, then publish. Publishing refuses without a

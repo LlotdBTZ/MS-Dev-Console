@@ -12,7 +12,7 @@
 'use strict';
 const { execFileSync } = require('child_process');
 
-const GH_REPO = 'LlotdBTZ/flightdeck';
+const GH_REPO = 'LlotdBTZ/MS-Dev-Console';
 const CONTEXT = 'smoke:signed-in';
 
 // The newest status with CONTEXT, or null. GitHub lists a commit's statuses

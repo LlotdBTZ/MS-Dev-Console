@@ -226,18 +226,17 @@ Going back to an older version is not supported once a build with encrypted cook
 
 ## Updates
 
-Installed copies update themselves from the maintainer's private GitHub releases, so a build from this public source cannot reach them: point `FEED` in src/release-feed.js at your own repository to use the updater. The version chip at the top right checks every hour, downloads a new build in the background and offers Restart to update. Because the repository is private, the app reads the releases with the GitHub CLI you are signed in to (`gh auth login`), as the account that owns the releases even when another gh account is active; it fetches the token at each check, keeps it in memory only, and never puts it in the environment the agents inherit (src/release-feed.js). Without a signed-in `gh`, the chip says so.
+Installed copies update themselves from this repository's public GitHub releases (src/release-feed.js). The version chip at the top right checks every hour, downloads a new build in the background and offers Restart to update. The releases are public, so a check sends no token and needs no GitHub sign-in.
+
+To update from a repository of your own instead, change `FEED` in src/release-feed.js and `build.publish` in package.json together (a unit test checks that they agree). For a private repository set `private: true` in both: the app then reads the releases with the GitHub CLI you are signed in to (`gh auth login`), as the account that owns them, fetching the token at each check, keeping it in memory only, and never putting it in the environment the agents inherit.
 
 ```mermaid
 sequenceDiagram
     participant Chip as Version chip
     participant App as Main process
-    participant GH as GitHub CLI (gh)
-    participant Repo as Private releases
+    participant Repo as Public releases
     loop Every hour
         Chip->>App: Check for an update
-        App->>GH: Token for the account that owns the releases
-        GH-->>App: Token, kept in memory only
         App->>Repo: Latest release?
         Repo-->>App: Version and installer
     end
@@ -247,7 +246,7 @@ sequenceDiagram
 
 ### Publishing a release
 
-This is how the maintainer releases from the private fork; the scripts name that repository (`GH_REPO` in scripts/release.js, scripts/signed-in-gate.js and scripts/vendor.js). To release from your own copy, change those and `FEED` in src/release-feed.js.
+This is how the maintainer releases this public copy, after each refresh from the private fork. The scripts name this repository (`GH_REPO` in scripts/release.js, scripts/signed-in-gate.js and scripts/vendor.js). To release from your own copy, change those, `FEED` in src/release-feed.js and `build.publish` in package.json.
 
 Releases are built on GitHub's machines by the Release workflow (`.github/workflows/release.yml`), started by hand, and published only when asked. Nothing is published unless real agent turns passed on that exact commit.
 
@@ -290,7 +289,7 @@ npm run dist                    # NSIS installer in dist\
 
 ### Speech-to-text files
 
-Voice input runs a local whisper.cpp engine whose files (about 69 MB) are not in git. `npm start` runs without them, with voice input unavailable, but an installed build refuses to start unless `vendor\whisper` holds exactly the pinned files. `node scripts/vendor.js fetch` downloads them from the maintainer's private repository, so with this public copy, put them together yourself:
+Voice input runs a local whisper.cpp engine whose files (about 69 MB) are not in git. `npm start` runs without them, with voice input unavailable, but an installed build refuses to start unless `vendor\whisper` holds exactly the pinned files. `node scripts/vendor.js fetch` downloads them from the `vendor-whisper-b5130` prerelease on this repository (with `gh` signed in) and checks them. To put them together yourself instead:
 
 1. From whisper.cpp release [b5130](https://github.com/ggml-org/whisper.cpp/releases/tag/b5130), `whisper-bin-x64.zip`: `whisper-server.exe` and the whisper and ggml DLLs listed in `ENGINE_DLLS` in src/voice-engine.js.
 2. From the Microsoft Visual C++ redistributable 14.44.35211.0 (x64): `msvcp140.dll`, `vcruntime140.dll`, `vcruntime140_1.dll` and `vcomp140.dll`.

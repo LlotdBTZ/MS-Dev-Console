@@ -90,8 +90,7 @@
     "publish": {
       "provider": "github",
       "owner": "LlotdBTZ",
-      "repo": "flightdeck",
-      "private": true,
+      "repo": "MS-Dev-Console",
       "releaseType": "release"
     }
   },
