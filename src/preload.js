@@ -22,6 +22,7 @@ contextBridge.exposeInMainWorld('cockpit', {
   onState: (cb) => ipcRenderer.on('state', (_e, state) => cb(state)),
   onNeedTenant: (cb) => ipcRenderer.on('need-tenant', (_e, info) => cb(info)),
   onCommandPalette: (cb) => ipcRenderer.on('command-palette', () => cb()),
+  onProfileQuickSwitch: (cb) => ipcRenderer.on('profile-quick-switch', () => cb()),
   onPanelRefresh: (cb) => ipcRenderer.on('panel-refresh', () => cb()),
   selectCloud: (cloudId) => ipcRenderer.send('select-cloud', cloudId),
   selectProfile: (profileId) => ipcRenderer.send('select-profile', profileId),

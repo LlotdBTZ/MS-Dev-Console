@@ -253,7 +253,9 @@ function voiceStart(source, target) {
   // The palette hides the portal and keeps the catalog in view, which is the
   // vocabulary being listened for. One already open keeps what was typed in it.
   if (target === 'jump') {
-    if ($('palette-backdrop').hidden) openPalette();
+    // Reopened when it is up as the profile switch: the rows and what Enter does are
+    // profiles there, and a portal name spoken into it would match nothing.
+    if ($('palette-backdrop').hidden || paletteMode !== 'portals') openPalette();
     else $('palette-input').focus();
   }
   // Armed before the microphone is even granted, so a lost key release or a
@@ -594,7 +596,21 @@ function voiceLevel(gen, level) {
 function voiceButtons() {
   const dictating = voiceUi.target === 'dictation' && voiceUi.phase !== 'idle';
   const mic = $('asst-mic');
-  mic.textContent = dictating && voiceUi.phase === 'listening' ? 'Stop' : 'Dictate';
+  // An icon button: a microphone, and a stop square while listening. The words
+  // are kept in the label and tooltip, because "Stop" alone beside the run's own
+  // Stop button would not say which one ends the recording.
+  const listening = dictating && voiceUi.phase === 'listening';
+  // While the recording is being turned into text the button is disabled, and an
+  // idle-looking microphone there would read as broken, so it says so.
+  const transcribing = dictating && voiceUi.phase === 'transcribing';
+  const label = listening ? 'Stop dictating' : transcribing ? 'Transcribing' : 'Dictate';
+  mic.textContent = listening ? '\u25A0' : transcribing ? '\u2026' : '\u{1F3A4}';
+  mic.setAttribute('aria-label', label);
+  mic.title = listening
+    ? 'Stop dictating. Nothing is sent until you press Send.'
+    : transcribing
+      ? 'Transcribing what you said...'
+      : 'Dictate into this box. Nothing is sent until you press Send.';
   mic.disabled = dictating && voiceUi.phase === 'transcribing';
   mic.classList.toggle('listening', dictating && voiceUi.phase === 'listening');
   const nav = $('voice-nav');
@@ -602,14 +618,14 @@ function voiceButtons() {
   const heard = voiceLastHeard && state && state.profile && voiceLastHeard.profileId === state.profile.id && voiceLastHeard.cloud === state.activeCloud;
   nav.disabled = !portals;
   nav.title = !portals
-    ? 'No portals to open here. To dictate a message, use Dictate in the assistant panel.'
+    ? 'No portals to open here. To dictate a message, use the microphone button in the assistant panel.'
     : heard
       ? 'Last heard: "' + voiceLastHeard.text + '". Hold Ctrl+Shift+Space to say a portal name.'
       : 'Say a portal name (hold Ctrl+Shift+Space)';
   nav.classList.toggle('listening', voiceUi.target === 'jump' && voiceUi.phase !== 'idle');
 }
 
-// Runs on every render: the Mic and Dictate buttons, the settings row, and a
+// Runs on every render: the Mic and dictation (microphone) buttons, the settings row, and a
 // recording that no longer belongs on screen.
 function voiceRenderControls() {
   const v = (state && state.voice) || null;

@@ -26,8 +26,10 @@
 const TERM_MIN_H = 120;
 const TERM_MAX_H = 1200;
 const TERM_DEF_H = 260;
-// The strip of portal kept above the panel however far it is dragged up.
-const TERM_KEEP_ABOVE = 220;
+// The strip of portal kept above the panel however far it is dragged up: the banner
+// (80px, --banner-h) plus 128px of portal. style.css caps #term-panel the same way,
+// and a test keeps the two in step with the banner's height.
+const TERM_KEEP_ABOVE = 208;
 let termOpen = false;
 let termHeight = TERM_DEF_H;
 // True until main's record says otherwise, so the line does not flash up on a

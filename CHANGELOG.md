@@ -18,6 +18,56 @@ A section with an empty body is a build that was published with no notes at
 all. Those are kept rather than dropped: the version and the date are still
 history, and the app says no notes were published for them.
 
+## 3.7.46  (2026-12-21)
+
+A tidier layout, a header that fits smaller windows, and two new ways to see where
+your other profiles are.
+
+- The assistant's mode (Approve changes, Auto-run, Read-only) is now next to Send
+  instead of behind the settings gear, so you see it when you send. With Auto-run on,
+  the picker and the message box are outlined in yellow; the Dashboard, Ticket Center
+  and Mailboxes assistants cannot change anything, so they never show it. The message
+  box also names the profile and cloud it will go to, for example "Ask Contoso (GCC
+  High)...", instead of "this tenant".
+- Attach and Dictate are small icon buttons. The microphone turns into a stop square
+  while you talk and shows dots while it turns your words into text. The context meter
+  appears once the window is half full; Compact is still always there.
+- The explanation at the top of the Dashboard, Mailboxes, Playbook Center and Ticket
+  Center is folded behind "About ...". The line saying meeting subjects stay hidden until
+  you show them stays in view on the Dashboard.
+- In the Playbook Center and the Ticket Center, when there is room (about 980 pixels
+  beside the side panels), the list stays on the left and the open playbook or ticket
+  shows on the right. Each scrolls on its own and the open one is highlighted. With
+  less room, nothing changes: the list, then the item with a Back button.
+- The tab strip under the top bar is shorter, which gives every portal 12 more pixels.
+  Copy address and Open in your browser moved into a "..." menu.
+- On a window about 1440 pixels wide or less, the Assistant button, back, forward,
+  reload, Fill sign-in and the "..." button could be pushed off the right end of the top
+  bar, and two cloud names wrapped onto two lines. The bar now tightens in steps so
+  they stay in view, down to the smallest window; at the smallest sizes the Assistant
+  button shows only its star and the profile name is shortened.
+- Press Ctrl+Shift+P to switch profile from anywhere, including a portal page. It lists
+  your recent profiles, the one you were just in first, with the cloud and whether an
+  assistant is working, waiting or finished there. Enter switches, across clouds too.
+  Like Ctrl+K, this key is taken from the portal pages, so an editor inside a portal
+  (such as Cloud Shell) no longer receives Ctrl+Shift+P.
+- When assistants are working in other profiles, the profile button shows a small grey
+  count; hover over it to see which profiles. It does not light up the button: that
+  still means something needs you.
+
+## 3.7.45  (2026-12-21)
+
+A link from one admin center to another now opens in a tab.
+
+- In the Microsoft 365 admin center, choosing Exchange (or any other admin center)
+  from All admin centers used to open a separate small window. It now opens as a
+  new tab in the same profile, on the page the link points to.
+- Sign-in and consent popups, and popups a page opens for itself, still open as
+  windows, because they need to talk back to the page that opened them.
+- A page that opens many links at once gets one tab a second, and a profile holds
+  at most 12 of these tabs; past that, the link opens as a window as before.
+- A tab opened this way reopens on the admin center's home page after a restart.
+
 ## 3.7.44  (2026-12-18)
 
 Security fixes to the checks that decide what the assistant may do without

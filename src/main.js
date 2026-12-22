@@ -64,6 +64,7 @@ app.setPath('crashDumps', path.join(app.getPath('userData'), 'Crashpad'));
 try { crashReporter.start({ uploadToServer: false }); } catch { /* diagnosis only; never block a launch */ }
 const { unpackedPath, cmdConsoleLine } = require('./paths');
 const { CLOUDS, CATEGORY_ORDER, isGovCloud, portalsForCloud, findPortal, mediaHosts, trustedHosts, otherCloudOf, applyLocalPortals, builtinIds } = require('./portals');
+const { portalForPopup, isPlainLink } = require('./popup-routing');
 const { isOtherProviderCloud } = require('./clouds');
 const cloudCliEnv = require('./cloud-cli-env');
 const operatorStores = require('./operator-stores');
@@ -268,7 +269,7 @@ const {
 
 // Must equal --banner-h in style.css exactly. They disagreed (94 vs 92), so the
 // reserved strip and the painted banner were two pixels out of step.
-const BANNER_H = 92;
+const BANNER_H = 80;
 // Must equal --bar-h in style.css AND titleBarOverlay.height: Windows reserves
 // this strip for the caption, and the two disagreeing is a click offset.
 const BAR_H = 44;
@@ -3506,6 +3507,11 @@ function handleShortcut(input) {
   if (terminals.isToggleKey(input)) return toggleTerminalPanel(), true;
   if (ctrl && key === 'w') return closeActiveTab(), true;
   if (ctrl && key === 'k') return win.webContents.send('command-palette'), true;
+  // The profile quick switch: the same palette, listing recent profiles. Taken here so it
+  // works from a portal page too; the page only draws the list and asks main to switch.
+  // Like Ctrl+K, it is claimed from the portals: a page with its own Ctrl+Shift+P (a
+  // code editor's command palette) does not receive it.
+  if (ctrl && input.shift && key === 'p') return win.webContents.send('profile-quick-switch'), true;
   if (ctrl && /^[1-9]$/.test(key)) return switchToOpenIndex(parseInt(key, 10) - 1), true;
   if (ctrl && key === 'tab') return cycleTab(input.shift ? -1 : 1), true;
   // With no portal on screen (the Dashboard and the other app panels), the page
@@ -3628,10 +3634,33 @@ function createView(profile, portal, url, tid = portal.id) {
   view.setVisible(false);
 
   const wc = view.webContents;
-  wc.setWindowOpenHandler(() => ({
-    action: 'allow',
-    overrideBrowserWindowOptions: { autoHideMenuBar: true, width: 620, height: 720 },
-  }));
+  wc.setWindowOpenHandler((details) => {
+    // A link to another admin center (the "All admin centers" list, a card that
+    // opens Intune from Entra) lands in a tab beside the others. Everything
+    // else keeps the popup window, because a sign-in popup needs one: see
+    // src/popup-routing.js for what counts. Only for a portal in the profile on
+    // screen (a popup from a profile in the background stays a window, since
+    // building a tab there would switch what that profile shows), and never
+    // from a Web browser tab, whose pages are not portals.
+    const target = !portal.browser && isPlainLink(details) && store.activeProfile().id === profile.id
+      ? portalForPopup(profile.cloud, details.url, wc.getURL())
+      : null;
+    // A page script can call window.open in a loop, and a tab is a whole view,
+    // far heavier than a popup. One tab per second per page, and no more than
+    // MAX_LINK_TABS open in the profile; past either, the request falls back to
+    // the popup window, which the operator can see and close.
+    const now = Date.now();
+    if (target && now - (rec.lastLinkTab || 0) >= 1000 && normOpen(store.tabs(profile.id)).open.length < MAX_LINK_TABS) {
+      rec.lastLinkTab = now;
+      // After the handler returns: it must answer 'deny' before a tab is built.
+      setImmediate(() => openPortalAsTab(profile, target, details.url));
+      return { action: 'deny' };
+    }
+    return {
+      action: 'allow',
+      overrideBrowserWindowOptions: { autoHideMenuBar: true, width: 620, height: 720 },
+    };
+  });
   wc.on('page-title-updated', (_e, title) => {
     rec.title = title;
     pushState();
@@ -3764,6 +3793,27 @@ async function openPortalNew(portalId) {
   const tabsRec = normOpen(store.tabs(profile.id));
   const tid = newTid(tabsRec, portalId);
   tabsRec.open.push({ tid, portalId });
+  tabsRec.active = tid;
+  store.save();
+  if (!views.has(tabKey(profile.id, tid))) createView(profile, portal, url, tid);
+  showActiveView();
+  pushState();
+}
+
+// Tabs in one profile past which a page's link opens a popup window instead.
+const MAX_LINK_TABS = 12;
+
+// A new tab on `portal` at an address a page linked to, in the profile that page
+// belongs to. Always a new instance, as a browser would: the link carries a
+// page of its own, and loading it into a tab the operator already has open
+// would throw away what they were doing there. The tab list stores only the
+// portal, so after a restart the tab opens on the portal's home page, not on
+// the page that was linked.
+function openPortalAsTab(profile, portal, url) {
+  if (!win || win.isDestroyed() || store.activeProfile().id !== profile.id) return;
+  const tabsRec = normOpen(store.tabs(profile.id));
+  const tid = newTid(tabsRec, portal.id);
+  tabsRec.open.push({ tid, portalId: portal.id });
   tabsRec.active = tid;
   store.save();
   if (!views.has(tabKey(profile.id, tid))) createView(profile, portal, url, tid);
