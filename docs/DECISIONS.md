@@ -6,7 +6,7 @@ places named carry the detail.
 
 ## 2026-12-21 - Layout pass: where the mode lives, two panes, a shorter header
 
-**Decision.** PRs #194 to #200, merged and not yet released.
+**Decision.** Shipped in 3.7.46.
 - The assistant's mode (Approve, Auto-run, Read-only) is a picker in the composer, not
   behind the settings gear. Auto-run is drawn in the warning colour, but only for agents
   that can change something (not the Dashboard, Ticket Center or Mailboxes). The tenant

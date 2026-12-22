@@ -518,7 +518,7 @@ async function run(main, restore) {
       await wait(150);
       out.bothShown = vis($('pbc-browse')) && vis($('pbc-detail'));
       out.emptyShown = vis(document.querySelector('#pbc-detail .split-empty'));
-      search.value = 'conditional'; search.dispatchEvent(new Event('input'));
+      search.value = 'example'; search.dispatchEvent(new Event('input'));
       await wait(300);
       const row = document.querySelector('#pbc-list .pbc-row[data-id]');
       out.hasRow = !!row;
