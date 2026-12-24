@@ -16,6 +16,7 @@ const { lazyModule, lazyValue } = require('./lazy');
 const z = lazyModule(() => require('zod').z);
 const docgen = lazyValue(() => require('./docgen'));
 const { writeFileAtomicSync } = require('./atomic-write');
+const platformInfo = require('./platform');
 const ledger = require('./ledger');
 const evidence = require('./evidence');
 const logQueryRules = require('./log-query');
@@ -990,12 +991,89 @@ const STORES_TTL_MS = 15 * 1000;
 // shell loop. A wrapper that takes a quoted script instead (bash -c "...",
 // Invoke-Expression '...') is caught because every quoted string is checked as
 // a command of its own.
+//
+// The second line is macOS and Linux: eval runs its words as a command (unquoted,
+// so the quoted-string check never sees them), zsh is the Mac's shell, and the
+// rest run the program named after their options (doas for sudo, stdbuf,
+// ionice, chrt, taskset, setsid, unbuffer, flock, watch, parallel, script;
+// caffeinate and arch on a Mac, as in `arch -x86_64 terraform`).
+//
+// Every POSIX wrapper src/service-guard.js knows (SH_WRAPPERS) is here too, but
+// find, whose -exec clauses are read on their own below: as a wrapper here it
+// would refuse `find infra/terraform -name x`, a search of a folder. A unit test
+// holds the two lists in step (tests/unit/posix-command-gates.test.js).
 const SHELL_WRAPPERS = new Set([
   'sudo', 'env', 'exec', 'time', 'nohup', 'nice', 'timeout', 'command', 'builtin',
+  'eval', 'zsh', 'dash', 'ksh', 'fish', 'su', 'doas', 'stdbuf', 'ionice', 'chrt', 'taskset', 'setsid', 'unbuffer', 'flock', 'watch', 'parallel', 'script', 'caffeinate', 'arch',
   'xargs', 'npx', 'wsl', 'do', 'then', 'else', 'call', 'start', 'cmd', 'cmd.exe',
   'bash', 'sh', 'pwsh', 'pwsh.exe', 'powershell', 'powershell.exe',
   'start-process', 'saps', 'invoke-expression', 'iex', 'invoke-command', 'icm',
 ]);
+// find's options that run the program named after them, for every file found.
+const FIND_EXEC = new Set(['-exec', '-execdir', '-ok', '-okdir']);
+// A program's path looked up and run in one go: $(which terraform) plan,
+// `command -v aws` s3 ls. The lookup is a mention; what it expands to runs.
+// Options may stand between the lookup and the name (which -a terraform).
+const LOOKUP_SUBST = /(?:\$\(|`)\s*(?:which|command\s+-v|type\s+-p|whereis)((?:\s+[^\s)`]+)+)/gi;
+// A command word that is itself a substitution ($(echo terraform) plan, also
+// after a wrapper or a VAR=value prefix: sudo $(echo terraform) plan): what it
+// expands to cannot be known, so it counts as a run when any word inside it
+// names the program. Words are split at shell punctuation too, so
+// "terraform|head" is the word terraform.
+const SUBST = /(?:\$\(|`)([^)`]*)/g;
+const namedIn = (text, names) => String(text || '').split(/[\s"';|&<>(){}]+/).some((w) => w && names.has(w.split(/[\\/]/).pop().toLowerCase()));
+// Whether the substitution at index at may stand where a command word would.
+// FAIL CLOSED: yes, unless an ordinary command word plainly comes before it in
+// its command, which makes it an argument (echo $(...), git log $(...)). What
+// can come first without being that word is skipped: VAR=value prefixes,
+// redirections, the shell's own keywords (if, while, !, time, coproc...), and
+// any other expansion ($X, ${X}, a substitution), which can expand to nothing.
+// After a wrapper every word is skipped, as in the segment loop below.
+const SHELL_KEYWORDS = new Set(['if', 'elif', 'then', 'else', 'while', 'until', 'do', '!', 'time', 'coproc', '{', '(']);
+// A shell word as the shell groups it: a quoted string, a $( ), ${ } or
+// backtick span, and a VAR="value with spaces" prefix each stay one word.
+const SHELL_WORD = /(?:[A-Za-z_]\w*=)?(?:"[^"]*"|'[^']*'|\$\([^)]*\)|\$\{[^}]*\}|`[^`]*`|[^\s"'`$]+|\$)+/g;
+// A redirection: an operator alone (its target is the next word) or joined to
+// its target (>/dev/null, 2>&1).
+const REDIRECT_ALONE = /^\d*(?:[<>]{1,3}|&>>?|>&|[<>]&)$/;
+const REDIRECT = /^\d*(?:[<>]|&>)/;
+// What a word in front of the command word is, for the two loops below:
+// 'skip' (a VAR=value prefix, a redirection, a keyword, an expansion that can
+// be empty), 'target' (a lone redirection operator: skip it and the next word),
+// 'wrapper', or 'word' (an ordinary command word).
+function frontWord(raw, { expansionsSkip }) {
+  const w = raw.replace(/["']/g, '');
+  const base = w.split(/[\\/]/).pop().toLowerCase();
+  if (!w) return 'skip';
+  if (REDIRECT_ALONE.test(w)) return 'target';
+  if (REDIRECT.test(w) || /^[A-Za-z_]\w*=/.test(w)) return 'skip';
+  // Wrappers before keywords: time is both, and runs what follows its options.
+  if (SHELL_WRAPPERS.has(base)) return 'wrapper';
+  if (SHELL_KEYWORDS.has(w)) return 'skip';
+  if (expansionsSkip && /[$`]/.test(raw)) return 'skip';
+  return 'word';
+}
+// Whether index i in text is a place a new command can start: a separator, or a
+// ( { or backtick that does not belong to a $( or ${ expansion.
+function lastCommandStart(before) {
+  for (let i = before.length - 1; i >= 0; i--) {
+    const c = before[i];
+    if (c === ';' || c === '&' || c === '|' || c === '\n' || c === '`') return i + 1;
+    if ((c === '(' || c === '{') && before[i - 1] !== '$') return i + 1;
+  }
+  return 0;
+}
+function substAtCommand(text, at) {
+  const before = text.slice(0, at);
+  const words = [...before.slice(lastCommandStart(before)).matchAll(SHELL_WORD)].map((m) => m[0]);
+  for (let i = 0; i < words.length; i++) {
+    const kind = frontWord(words[i], { expansionsSkip: true });
+    if (kind === 'target') { i++; continue; }
+    if (kind === 'skip') continue;
+    return kind === 'wrapper';
+  }
+  return true;
+}
 
 // Does this shell command RUN Terraform? The refusal it feeds exists because a
 // Terraform run from a shell can reach the operator's ambient Azure login, so
@@ -1008,6 +1086,16 @@ const SHELL_WRAPPERS = new Set([
 // string is checked the same way, since one can hold a script that runs. The
 // cutting ignores quoting, which can only find a command where there is none -
 // the safe way round.
+//
+// BEST EFFORT, BY DECISION (2026-12-22, docs/DECISIONS.md and SECURITY.md). This
+// reads shell text with patterns, not a shell parser, and some spellings still
+// hide the program: a name held in a variable ($TF plan), a backslash escape
+// (te\rraform), a parameter default (${TF:-terraform}), an alias, a function or
+// a script file. It is not the boundary: in Approve mode every shell command
+// raises a card the operator reads, and terraform_run, with this profile's
+// isolated credentials, is the way Terraform is meant to run. Do not keep adding
+// spellings here; a real parser would be its own piece of work. The same holds
+// for the AWS CLI refusal, which uses shellInvokes too.
 function shellInvokesTerraform(command) {
   return shellInvokes(command, TERRAFORM_NAMES);
 }
@@ -1021,19 +1109,33 @@ const AWS_CLI_NAMES = new Set(['aws', 'aws.exe', 'aws.cmd']);
 // described above for Terraform, for any program: a mention is not a run.
 function shellInvokes(command, names) {
   const text = String(command || '');
+  for (const m of text.matchAll(LOOKUP_SUBST)) if (namedIn(m[1], names)) return true;
+  for (const m of text.matchAll(SUBST)) if (substAtCommand(text, m.index) && namedIn(m[1], names)) return true;
+  // find: each -exec, -execdir, -ok and -okdir clause runs a command of its own,
+  // and a later one is as much a run as the first.
+  if (/(^|\s)-(exec|execdir|ok|okdir)\s/.test(text)) {
+    for (const clause of text.split(/(?:^|\s)-(?:exec|execdir|ok|okdir)\s+/).slice(1)) {
+      if (shellInvokes(clause.split(/\s(?:\\;|;|\+)(?:\s|$)/)[0], names)) return true;
+    }
+  }
   for (const seg of text.split(/&&|\|\||[;|&\r\n(){}`]/)) {
-    let rest = seg.trim().replace(/^\$[\w:]+\s*[-+*/]?=\s*/, '');
+    const words = [...seg.trim().replace(/^\$[\w:]+\s*[-+*/]?=\s*/, '').matchAll(SHELL_WORD)].map((m) => m[0]);
     let wrapped = false;
-    for (;;) {
-      const m = /^(?:"([^"]*)"|'([^']*)'|(\S+))\s*/.exec(rest);
-      if (!m) break;
-      rest = rest.slice(m[0].length);
-      const tok = (m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3]).replace(/["']/g, '');
+    for (let i = 0; i < words.length; i++) {
+      const tok = words[i].replace(/["']/g, '');
       const base = tok.split(/[\\/]/).pop().toLowerCase();
       if (names.has(base)) return true;
-      if (/^[A-Za-z_]\w*=/.test(tok)) continue;
-      if (SHELL_WRAPPERS.has(base)) { wrapped = true; continue; }
-      if (wrapped && (/^-/.test(tok) || /^\/[A-Za-z]$/.test(tok) || /^\d+$/.test(tok))) continue;
+      const kind = frontWord(words[i], { expansionsSkip: false });
+      if (kind === 'target') { i++; continue; }
+      if (kind === 'skip') continue;
+      if (kind === 'wrapper') { wrapped = true; continue; }
+      // find's -exec clauses are checked above, each on its own.
+      if (FIND_EXEC.has(base)) { wrapped = true; continue; }
+      // After a wrapper, every word is asked rather than stopping at the first
+      // that is not an option: an option's value (sudo -u deploy, flock /tmp/l,
+      // taskset 0x3) stands where the command word would. A mention after a
+      // wrapper is then refused too, which is the safe way round.
+      if (wrapped) continue;
       break;
     }
   }
@@ -1310,7 +1412,10 @@ const NON_PATH_KEYS = new Set([
 
 // How the fence reads a path (spelling, network shares, globs, links): the rules
 // and their reasons are in src/path-rules.js.
-const { pathSegments, OBJECT_MANAGER_ROOT, mapLocalUnc, remoteUnc, uncAmbiguous, NAMED_PIPE, GLOB_META, globReaches, expandBraces, expandHomeRefs, realResolve, globResolve, underPath } = require('./path-rules');
+const {
+  pathSegments, OBJECT_MANAGER_ROOT, mapLocalUnc, remoteUnc, uncAmbiguous, NAMED_PIPE, GLOB_META, globReaches, expandBraces, expandHomeRefs, realResolve, globResolve, underPath,
+  POSIX: POSIX_PATHS, fileKey, ancestorKeys, ancestorsWithKeys, posixRemote, netAmbiguous, posixResolve, dotDotAfterWildcard,
+} = require('./path-rules');
 
 function clip(text, n = 12000) {
   if (text.length <= n) return text;
@@ -1465,9 +1570,11 @@ class Assistant {
     this._cloudDirsMade = new Set();
     // The operator's own cloud credential stores (src/operator-stores.js),
     // looked up at most every STORES_TTL_MS. storeEnv is where to look; a test
-    // points it at a scratch home.
+    // points it at a scratch home. storePlatform is which OS's folder layout to
+    // look for (null: this one); a test sets it to check another OS's layout.
     this._storesSeen = null;
     this.storeEnv = null;
+    this.storePlatform = null;
     // Other copies' folders under Documents (src/data-root.js otherDataRoots):
     // closed to every profile's file tools, see _crossTenantRoots.
     this.otherDataRoots = Array.isArray(otherDataRoots) ? otherDataRoots.filter((p) => typeof p === 'string' && p) : [];
@@ -7089,7 +7196,7 @@ class Assistant {
     const now = Date.now();
     if (this._storesSeen && now - this._storesSeen.at < STORES_TTL_MS) return this._storesSeen.value;
     let value;
-    try { value = operatorStores.present(this.storeEnv || process.env, fs); } catch { value = { stores: [], ssoCache: false, dotnetStore: false }; }
+    try { value = operatorStores.present(this.storeEnv || process.env, fs, this.storePlatform || process.platform); } catch { value = { stores: [], ssoCache: false, dotnetStore: false }; }
     this._storesSeen = { at: now, value };
     return value;
   }
@@ -7178,8 +7285,23 @@ class Assistant {
   // Returns false, or what the call reaches: 'inside' or 'contains' for the
   // ticket repo, 'private' or 'private-contains' for any other protected
   // store, 'device' for a path spelled through an object-manager route
-  // this cannot map back to a drive path, and 'remote' for a file tool's path
-  // on another machine's share (see remoteUnc).
+  // this cannot map back to a drive path, 'remote' for a file tool's path
+  // on another machine's share (see remoteUnc, and posixRemote for /net), and
+  // 'unjudged' for a path this cannot follow on macOS or Linux (a ".." after a
+  // wildcard, see dotDotAfterWildcard; a link that cannot be read, or a loop of
+  // them, see posixWalk).
+  //
+  // ON MACOS AND LINUX two more checks back the text comparison (src/path-rules.js):
+  //   - IDENTITY. A path is inside a root when the root's device and inode are
+  //     among those of the path's folders (ancestorKeys), whatever either is
+  //     called: a macOS firmlink (/System/Volumes/Data/Users is /Users) or a
+  //     Linux bind mount names the same folder under a second path that no
+  //     reading of the text connects. Same for "contains" and for a pattern's
+  //     literal head.
+  //   - OPENING keeps case on Linux. The comparison ignores case, which can
+  //     only close more, but a carve-out must not open "WS" because the
+  //     profile's own folder is "ws". A carve-out opens what is inside it by
+  //     identity or by its exact spelling (underPath exact).
   _touchesTicketRepo(profile, toolName, input) {
     // Resolve BOTH sides the same way, every call. Caching the protected side
     // would go stale the first time a store is created after this ran once.
@@ -7187,7 +7309,7 @@ class Assistant {
     for (const r of this._crossTenantRoots(profile)) {
       try {
         const resolved = realResolve(r.path, process.cwd());
-        if (resolved) protectedRoots.push({ path: resolved, segs: pathSegments(resolved), kind: r.kind });
+        if (resolved) protectedRoots.push({ path: resolved, segs: pathSegments(resolved), kind: r.kind, key: fileKey(resolved), anc: ancestorsWithKeys(resolved) });
       } catch {}
     }
     // No early return when nothing is protected: the remote share check below
@@ -7202,12 +7324,38 @@ class Assistant {
         if (resolved) carveOuts.push(resolved);
       } catch {}
     }
-    for (const r of protectedRoots) r.open = r.kind === 'tickets' ? [] : carveOuts.filter((c) => underPath(c, r.path));
+    for (const r of protectedRoots) {
+      r.open = r.kind === 'tickets' ? [] : carveOuts.filter((c) => underPath(c, r.path) || (POSIX_PATHS && r.key && ancestorKeys(c).has(r.key)));
+      r.openKeys = POSIX_PATHS ? r.open.map(fileKey).filter(Boolean) : [];
+    }
     // `at` is a canonical path the argument is at or under. For a pattern it
     // is the literal head before the first wildcard, which every expansion
     // stays under.
-    const closed = (r, at) => !(at && r.open.some((c) => underPath(at, c)));
-    const base = profile.workspace || this.dataDir || process.cwd();
+    const closed = (r, at) => {
+      if (!at) return true;
+      if (!POSIX_PATHS) return !r.open.some((c) => underPath(at, c));
+      if (r.open.some((c) => underPath(at, c, { exact: true }))) return false;
+      if (!r.openKeys.length) return true;
+      const keys = ancestorKeys(at);
+      return !r.openKeys.some((k) => keys.has(k));
+    };
+    // macOS and Linux: the first root `at` is inside by identity and that is
+    // still closed there, or undefined.
+    const insideByKey = (at) => {
+      if (!POSIX_PATHS || !at) return undefined;
+      const keys = ancestorKeys(at);
+      return protectedRoots.find((r) => r.key && keys.has(r.key) && closed(r, at));
+    };
+    // Where a relative argument is read from: the workspace, except for Glob's
+    // pattern, which the tool reads from its own path field (see the loop at
+    // the end); judgeFrom swaps it for that one call.
+    const workspaceBase = profile.workspace || this.dataDir || process.cwd();
+    let base = workspaceBase;
+    const judgeFrom = (b, fn) => {
+      const was = base;
+      base = b;
+      try { return fn(); } finally { base = was; }
+    };
     // EVERY string is first resolved as the literal path it may be. A string
     // carrying glob metacharacters used to skip that and be matched only as a
     // pattern, and "\\?\GLOBALROOT\??\C:\..." carries two of them that are
@@ -7278,22 +7426,77 @@ class Assistant {
       const expanded = expandHomeRefs(raw, homeEnv);
       return expanded !== raw ? judge(expanded) : null;
     };
-    const hitsOne = (v) => {
-      if (OBJECT_MANAGER_ROOT.test(mapLocalUnc(v))) return 'device';
-      if (uncAmbiguous(v)) return shell && NAMED_PIPE.test(v) ? null : 'remote';
-      const unc = remoteUnc(v);
-      if (unc) return remoteHit(unc);
-      const resolved = realResolve(v, base);
-      const lit = resolved ? protectedRoots.find((r) => underPath(resolved, r.path) && closed(r, resolved)) : null;
-      if (lit) return lit.kind;
-      if (!GLOB_META.test(v)) return null;
+    // A pattern, matched segment by segment against every root (globReaches).
+    // closed() is asked about the literal head in its own spelling: the
+    // segments are lowercased for matching, and on Linux a lowercased head is
+    // another folder, which closed the profile's own workspace to its patterns.
+    const patternHit = (v) => {
       const p = globResolve(v, base);
       if (!p) return null;
       const segs = pathSegments(p);
       const cut = segs.findIndex((s) => GLOB_META.test(s));
-      const head = cut < 0 ? p : segs.slice(0, cut).join('/');
+      // On macOS and Linux the head is cut from the text itself ("/" is the only
+      // separator there; a backslash is part of a name), keeping its case.
+      const rawSegs = POSIX_PATHS ? p.split('/') : null;
+      const rawCut = rawSegs ? rawSegs.findIndex((s) => GLOB_META.test(s)) : -1;
+      const headPath = rawSegs && rawCut >= 0 ? rawSegs.slice(0, rawCut).join('/') || '/' : p;
+      const head = POSIX_PATHS ? headPath : (cut < 0 ? p : segs.slice(0, cut).join('/'));
       const pat = protectedRoots.find((r) => globReaches(segs, r.segs) && closed(r, head));
-      return pat ? pat.kind : null;
+      if (pat) return pat.kind;
+      if (!POSIX_PATHS || rawCut < 0) return null;
+      // The head by identity: inside a root, or one of a root's own folders under
+      // another spelling, in which case the pattern is matched from the root's
+      // spelling of that folder.
+      const inHead = insideByKey(headPath);
+      if (inHead) return inHead.kind;
+      const hk = fileKey(headPath);
+      if (!hk) return null;
+      const tail = pathSegments(rawSegs.slice(rawCut).join('/'));
+      const viaAlias = protectedRoots.find((r) => {
+        const a = r.anc.find((x) => x.key === hk);
+        return a && globReaches([...pathSegments(a.path), ...tail], r.segs) && closed(r, a.path);
+      });
+      return viaAlias ? viaAlias.kind : null;
+    };
+    const hitsOne = (v) => {
+      if (OBJECT_MANAGER_ROOT.test(mapLocalUnc(v))) return 'device';
+      // macOS and Linux: /net/<host> mounts that host when it is looked at.
+      const automount = posixRemote(v);
+      if (automount) return netAmbiguous(automount) ? 'remote' : remoteHit(automount);
+      if (uncAmbiguous(v)) return shell && NAMED_PIPE.test(v) ? null : 'remote';
+      const unc = remoteUnc(v);
+      if (unc) return remoteHit(unc);
+      // Not for a shell, whose check is best effort and where such a token is
+      // more often an argument than a path.
+      if (!shell && dotDotAfterWildcard(v)) return 'unjudged';
+      // macOS and Linux: every reading a tool might open (posixResolve: links
+      // before "..", and ".." applied to the text), walked without ever looking
+      // at /net/<host>, which a link or ".." can lead to as well as the text.
+      // Windows: the one realpath reading, as always.
+      let readings;
+      if (POSIX_PATHS) {
+        const pr = posixResolve(v, base);
+        if (pr.remote) return netAmbiguous(pr.remote) ? 'remote' : remoteHit(pr.remote);
+        // A link that cannot be read, or a loop of them: refused to file tools.
+        // A shell's check is best effort, as for the wildcard rule above, so it
+        // goes on to judge whichever reading could be followed.
+        if (pr.unjudged && !shell) return 'unjudged';
+        readings = pr.paths;
+      } else {
+        readings = [realResolve(v, base)];
+      }
+      for (const resolved of readings) {
+        const lit = resolved ? protectedRoots.find((r) => underPath(resolved, r.path) && closed(r, resolved)) : null;
+        if (lit) return lit.kind;
+        const byKey = insideByKey(resolved);
+        if (byKey) return byKey.kind;
+      }
+      if (!GLOB_META.test(v)) return null;
+      const first = patternHit(v);
+      if (first || !POSIX_PATHS) return first;
+      // The textual reading of a pattern's head, as for a plain path.
+      const lexical = path.posix.resolve(base, v);
+      return lexical !== v ? patternHit(lexical) : null;
     };
     // A pattern with braces is judged as written and as every pattern it stands
     // for (expandBraces); one with too many to judge is refused. Not for a shell,
@@ -7319,9 +7522,30 @@ class Assistant {
         const r = protectedRoots.find((root) => underPath(root.path, unc) && closed(root, unc));
         return r ? r.kind : null;
       }
-      for (const p of [realResolve(v, base), GLOB_META.test(v) ? globResolve(v, base) : '']) {
+      // macOS and Linux: a /net path is judged as text, as a Windows share is
+      // just above: a protected root under it (other tenants' workspaces kept
+      // on the same share as a folder added to this profile) is "contained".
+      const netRoot = (p) => {
+        const r = protectedRoots.find((root) => underPath(root.path, p) && closed(root, p));
+        return r ? r.kind : null;
+      };
+      const automount = posixRemote(v);
+      if (automount) return netRoot(automount);
+      let readings = [realResolve(v, base)];
+      if (POSIX_PATHS) {
+        const pr = posixResolve(v, base);
+        if (pr.remote) return netRoot(pr.remote); // never looked at
+        if (pr.unjudged && !shell) return null; // refused by hits too
+        readings = pr.paths;
+      }
+      for (const p of [...readings, GLOB_META.test(v) ? globResolve(v, base) : '']) {
         const r = p ? protectedRoots.find((root) => underPath(root.path, p) && closed(root, p)) : null;
         if (r) return r.kind;
+        // macOS and Linux: the argument is one of a root's own folders (or the
+        // root) under another spelling.
+        const k = POSIX_PATHS && p ? fileKey(p) : '';
+        const byKey = k ? protectedRoots.find((root) => root.anc.some((a) => a.key === k) && closed(root, p)) : null;
+        if (byKey) return byKey.kind;
       }
       return null;
     });
@@ -7377,8 +7601,25 @@ class Assistant {
     for (const [k, v] of Object.entries(arg)) {
       if (NON_PATH_KEYS.has(k)) continue;
       const strings = typeof v === 'string' ? [v] : Array.isArray(v) ? v.filter((x) => typeof x === 'string') : [];
+      // Glob reads a relative pattern from its own path field, not from the
+      // workspace, so the pattern is judged from there as well (and from the
+      // workspace, in case a tool does otherwise): either reaching a root refuses.
+      // Only a local path field: a share, an ambiguous or device spelling, or
+      // /net is refused on its own (it is judged in this loop too) and must
+      // never be resolved, which judging the pattern from it would do.
+      const localPathField = typeof arg.path === 'string' && arg.path
+        && !uncAmbiguous(arg.path) && !remoteUnc(arg.path) && !posixRemote(arg.path) && !OBJECT_MANAGER_ROOT.test(mapLocalUnc(arg.path))
+        && !(POSIX_PATHS && posixResolve(arg.path, workspaceBase).remote);
+      // The path field as given and with a home reference expanded (~, $HOME,
+      // %USERPROFILE%...), since the tool may expand it: the pattern is judged
+      // from each, as the path field itself is (bothSpellings).
+      const fromBase = (p) => (POSIX_PATHS ? (p.startsWith('/') ? p : workspaceBase.replace(/\/+$/, '') + '/' + p) : path.resolve(workspaceBase, p));
+      const globFrom = toolName === 'Glob' && k === 'pattern' && localPathField
+        ? [...new Set([arg.path, expandHomeRefs(arg.path, homeEnv)])].filter((p) => p && !posixRemote(p) && !uncAmbiguous(p) && !remoteUnc(p)).map(fromBase)
+        : [];
       for (const s of strings) {
-        const hit = hits(s);
+        let hit = hits(s);
+        for (const b of globFrom) if (!hit) hit = judgeFrom(b, () => hits(s));
         if (hit) return inside(hit);
         // Only a field that is a WALK ROOT, and only on a tool that walks.
         // Reading or writing a directory that happens to contain the repo opens
@@ -7871,6 +8112,14 @@ class Assistant {
           message:
             'That path is on another computer\'s network share, or is spelled (a device path, dot segments, extra separators) so that Windows could open one. File tools here do not open those, because opening one sends this PC\'s Windows sign-in to that computer. ' +
             'Work inside your own workspace or the folders added to this profile. If the operator needs a file from that share, ask them to copy it into the workspace. Do not retry with a different spelling of the path.',
+        };
+      }
+      if (touches === 'unjudged') {
+        return {
+          behavior: 'deny',
+          message:
+            'That path cannot be followed safely on this operating system: it climbs with ".." after a wildcard (a wildcard can match a link to another folder, and ".." then leaves from wherever the link points), or it goes through a link that cannot be read or a loop of links. File tools here do not accept it. ' +
+            'Name the folder directly, inside your own workspace or the folders added to this profile.',
         };
       }
       if (touches === 'device') {
@@ -10946,8 +11195,14 @@ class Assistant {
       async (args) => {
         const target = this._profileDirectory(profile, args.directory, 'Workspace command');
         if (target.error) return textResult(target.error, true);
+        // Windows PowerShell 5.1 on Windows; on macOS and Linux the PowerShell 7
+        // the operator installed (the same pwsh the Exchange bridge uses), or no
+        // run at all: the approval gate reads PowerShell, so no other shell is
+        // offered in its place (src/platform.js).
+        const shellPlan = platformInfo.powershellFor(args.command, { pwsh: this.ps && this.ps.exe });
+        if (!shellPlan) return textResult('Workspace commands need PowerShell 7 (pwsh) on this computer, and it was not found.', true);
         const output = await new Promise((resolve) => {
-          execFile('powershell.exe', ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', args.command], {
+          execFile(shellPlan.file, shellPlan.args, {
             cwd: target.directory, env: this._profileProcessEnv(profile), windowsHide: true, timeout: 30 * 60 * 1000, maxBuffer: CHILD_MAX_BUFFER,
           }, (err, stdout, stderr) => resolve({ ok: !err, text: [stdout, stderr, err && err.message].filter(Boolean).join('\n').trim() }));
         });
@@ -14612,4 +14867,4 @@ class Assistant {
 
 Object.assign(Assistant.prototype, subtaskRun.methods);
 
-module.exports = { Assistant, currentPageWithoutImages, fmtSnapshot, toolAnnotations, WRITING_TOOLS, DESTRUCTIVE_TOOLS, OUTSIDE_TOOLS, CHANGE_TOOLS, psIsReadOnly, azureReadPostAllowed, armQueryRoute, readsOutsideText, pageNote, remoteUnc };
+module.exports = { SHELL_WRAPPERS, Assistant, currentPageWithoutImages, fmtSnapshot, toolAnnotations, WRITING_TOOLS, DESTRUCTIVE_TOOLS, OUTSIDE_TOOLS, CHANGE_TOOLS, psIsReadOnly, azureReadPostAllowed, armQueryRoute, readsOutsideText, pageNote, remoteUnc };

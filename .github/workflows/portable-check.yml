@@ -1,0 +1,161 @@
+# Runs the syntax check, lint, unit tests and the smoke test on Linux, to find
+# what still assumes Windows while the macOS and Linux ports are built (the backlog,
+# macOS and Linux builds). Linux only: macOS minutes count ten times against a private repo's
+# included minutes, and the two share the same POSIX path rules, so Linux finds
+# nearly everything a Mac run would.
+#
+# Every step is a gate, unit tests included, so a Windows-only assumption cannot
+# come back unnoticed. A test of Windows-only behaviour names the platform it
+# means (an argument such as 'win32', or path.win32) rather than relying on the
+# OS it runs on; the few that cannot are skipped off Windows with the reason.
+#
+# Actions are pinned to full commit SHAs, as in pr-check.yml. The token is
+# read-only and `pull_request` (never `pull_request_target`) runs a PR's code
+# without the repo's write token.
+name: Portable check
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '**'
+      - '!**/*.md'
+      - '!docs/**'
+      - 'playbooks/DOCTRINE.md'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portable-check-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Syntax check
+        run: npm run check
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+  # The smoke test (tests/smoke/app.smoke.js) on Linux: the app started from
+  # source on a virtual display and driven over DevTools, as the PR check does
+  # on Windows. It opens nothing on the operator's PC and signs in to nothing.
+  # The runner has no keyring, so SMOKE_EXPECT_VAULT=0 tells the smoke test to
+  # expect saved sign-in off there and New profile to say so (secret-box.js
+  # refuses basic_text); without it the test requires the vault on.
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      # Since Electron 42 npm install no longer downloads Electron itself.
+      - name: Electron
+        run: npx install-electron --no
+
+      # A virtual display, and Electron's SUID sandbox helper owned by root as
+      # the .deb installs it: Ubuntu's AppArmor rules refuse the unprivileged
+      # namespace sandbox, and turning the sandbox off would not test the app
+      # as it ships.
+      - name: Display and sandbox
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb
+          sudo chown root:root node_modules/electron/dist/chrome-sandbox
+          sudo chmod 4755 node_modules/electron/dist/chrome-sandbox
+
+      # The smoke test makes its folder under os.tmpdir() (TMPDIR on Linux);
+      # pointed at runner.temp so the step below can find it.
+      - name: Smoke test
+        env:
+          TMPDIR: ${{ runner.temp }}
+          SMOKE_EXPECT_VAULT: '0'
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run smoke
+
+      # On failure the smoke test keeps its folder (screenshots, the app's log).
+      # It starts from nothing and signs in to nothing, so it holds no client data.
+      - name: Keep the smoke test's folder
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-failure-linux
+          path: ${{ runner.temp }}/flightdeck-smoke-*
+          retention-days: 7
+          if-no-files-found: ignore
+
+  # The built Linux package, installed and started (tests/smoke/deb.smoke.js):
+  # the .deb is built as the Release workflow's desktop job builds it (deb only,
+  # here), installed with apt, and checked from outside, since an installed
+  # build refuses the DevTools port app.smoke.js drives: every renderer runs
+  # sandboxed (seccomp on, setuid helper or user namespaces), a launch with --remote-debugging-port is refused,
+  # and a plain launch shows its window, logs no fault and quits. Its data goes
+  # to a throwaway HOME, and it signs in to nothing.
+  deb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build the .deb
+        run: npx electron-builder --linux deb --publish never
+
+      - name: Install it
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q xvfb x11-utils ./dist/*.deb
+
+      - name: Package smoke test
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: xvfb-run -a -s "-screen 0 1600x1000x24" npm run smoke:deb
+
+      # On failure the test keeps its folder (the app's logs and its data
+      # folder). It starts from nothing and signs in to nothing.
+      - name: Keep the package smoke test's folder
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: deb-smoke-failure
+          path: ${{ runner.temp }}/flightdeck-deb-smoke-*
+          retention-days: 7
+          if-no-files-found: ignore

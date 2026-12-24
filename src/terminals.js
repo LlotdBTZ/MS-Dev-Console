@@ -250,6 +250,59 @@ async function detectShells({ env = process.env, exists, run } = {}) {
   return { powershell, bash };
 }
 
+// The same answer for macOS and Linux, where the shells are ordinary programs in
+// known folders.
+//
+// PowerShell is pwsh, from PATH or where Microsoft's packages and Homebrew put
+// it. Bash is the operator's login shell when it is bash or zsh (so a Mac opens
+// zsh, as Terminal.app does), else zsh or bash from the system folders. The
+// kind stays "bash" because that is the word the page and the IPC use for "a
+// POSIX shell". The shell is a login shell, so the operator's own profile puts
+// their tools on PATH, as in any terminal window.
+//
+// env.SHELL is the operator's own setting, so it is used only when it is an
+// absolute path whose last part is exactly "bash" or "zsh" (never a name or a
+// string with a command in it) and the file exists. A program that can set
+// this app's environment can already run anything as the operator; this keeps
+// a stray value from being run as a shell, nothing more.
+//
+// Folders are absolute POSIX paths; the module does not use path.win32 here.
+const POSIX_SHELL_NAMES = Object.freeze({ bash: 'Bash', zsh: 'Zsh' });
+// The same folders the PowerShell bridge searches (src/platform.js).
+const { POSIX_PWSH_FOLDERS } = require('./platform');
+const NO_POSIX = Object.freeze({
+  noPowerShell: 'PowerShell 7 (pwsh) was not found on this computer.',
+  noBash: 'Neither zsh nor bash was found on this computer.',
+});
+async function detectShellsPosix({ env = process.env, exists } = {}) {
+  const has = async (f) => {
+    try { return !!(await exists(f)); } catch { return false; }
+  };
+  const first = async (files) => {
+    const list = unique(files);
+    const there = await Promise.all(list.map(has));
+    const at = there.indexOf(true);
+    return at < 0 ? null : list[at];
+  };
+  const pathDirsPosix = String((env && env.PATH) || '').split(':').filter((d) => d.startsWith('/'));
+  const pwshFile = await first([...pathDirsPosix, ...POSIX_PWSH_FOLDERS].map((d) => d.replace(/\/+$/, '') + '/pwsh'));
+  const powershell = pwshFile ? { kind: 'powershell', id: 'pwsh', label: LABELS.pwsh, file: pwshFile, args: ['-NoLogo'] } : null;
+
+  const login = String((env && env.SHELL) || '');
+  const loginName = login.startsWith('/') ? login.slice(login.lastIndexOf('/') + 1) : '';
+  const candidates = [
+    ...(POSIX_SHELL_NAMES[loginName] ? [login] : []),
+    '/bin/zsh', '/usr/bin/zsh', '/bin/bash', '/usr/bin/bash',
+  ];
+  const shellFile = await first(candidates);
+  let bash = null;
+  if (shellFile) {
+    const name = shellFile.slice(shellFile.lastIndexOf('/') + 1);
+    bash = { kind: 'bash', id: name, label: POSIX_SHELL_NAMES[name] || name, file: shellFile, args: ['-l', '-i'] };
+  }
+  return { powershell, bash, ...NO_POSIX };
+}
+
 // What the + menu offers: the kind the page may ask for and the label that
 // says which shell it is. Never the path or the arguments.
 function shellChoices(detected) {
@@ -431,7 +484,9 @@ function createTerminals({ spawn, env, isDir, liveProfile, detect, onData, onExi
     if (ofProfile(now.id).length >= limits.perProfile) return refuse(REFUSED.perProfile);
     if (records.size >= limits.total) return refuse(REFUSED.total);
     const shell = found && found[kind];
-    if (!shell || !shell.file) return refuse(kind === 'bash' ? REFUSED.noBash : REFUSED.noPowerShell);
+    // A detection for another OS can say what is missing in its own words (Git Bash
+    // and WSL mean nothing on a Mac).
+    if (!shell || !shell.file) return refuse((found && (kind === 'bash' ? found.noBash : found.noPowerShell)) || (kind === 'bash' ? REFUSED.noBash : REFUSED.noPowerShell));
     let built = null;
     try { built = env(now); } catch { built = null; }
     if (built && typeof built.error === 'string') return refuse(built.error);
@@ -830,7 +885,7 @@ const EVENTS = Object.freeze({ data: 'terminal-data', exit: 'terminal-exit', end
 module.exports = {
   REFUSED, LIMITS, BACKLOG_CHARS, MAX_INPUT_CHARS, END_REASONS, DEFAULT_SIZE, LABELS, WSL_NOTE, PANEL_KEY, PANEL, EVENTS,
   AZURE_IDENTITY_VARS,
-  validId, newId, detectShells, wslDistributions, shellChoices, createTerminals,
+  validId, newId, detectShells, detectShellsPosix, wslDistributions, shellChoices, createTerminals,
   terminalEnv, terminalAzureDir, ensureTerminalAzureDir, removeTerminalAzureDir, withoutTerminals, safeLink,
   panelView, savePanel, isToggleKey, leavesToTerminal, wireIpc,
 };

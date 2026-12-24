@@ -38,6 +38,8 @@ changed. Section 7 is P2.
 
 ## 1. Automated turns (passed on 3.7.43; for each release)
 
+- [ ] At the start of a release, `npm run smoke:release -- --check` makes sure the TEST
+      tenant is signed in (it opens any sign-in window that is needed; finish it there).
 - [ ] For a release, `npm run smoke:release` does this whole section, including
       starting and closing the app (close any dev copy first). By hand instead:
 - [ ] Put the TEST tenant profile on screen, then in a second shell:
@@ -52,6 +54,14 @@ changed. Section 7 is P2.
 ## 2. Agent cards and gates (P1: 3.7.32-3.7.33; P2: AskUserQuestion on CLI 2.1.337)
 
 Same profile, Approve mode. Suggested prompts are in quotes.
+
+- [ ] **Glob and Grep do not follow links** (after each Agent SDK update, and on the
+      first macOS and Linux run). In a scratch folder added to the profile, make a
+      link to a folder holding a file with a unique word: on Windows
+      `New-Item -ItemType Junction -Path <folder>\lnk -Target <other>`, on macOS or
+      Linux `ln -s <other> <folder>/lnk`. "Search the added folder for <word>, and list
+      every .md file under it." Neither finds the file behind the link. If either
+      does, the file fence no longer covers walks (the backlog, the wildcard link gap).
 
 - [ ] **AskUserQuestion card.** "Before doing anything else, ask me a
       multiple-choice question about which of two colours I prefer, then tell me

@@ -38,12 +38,15 @@ const MAIN = { main: true };
 const POPOUT = { main: false };
 
 test('the roots are the workspace and attached folders, and the path check stays inside them', () => {
-  const roots = profileRoots({ workspace: 'C:\\w\\ws', contextDirs: ['C:\\w\\repo'] });
+  // Absolute paths in this OS's own form (C:\w on Windows, /w elsewhere).
+  const W = path.resolve(path.sep, 'w');
+  const S = path.sep;
+  const roots = profileRoots({ workspace: W + S + 'ws', contextDirs: [W + S + 'repo'] });
   assert.deepEqual(roots.map((r) => r.kind), ['workspace', 'project']);
-  assert.equal(underRoots(roots, 'C:\\w\\ws\\a\\b.txt'), true);
-  assert.equal(underRoots(roots, 'C:\\w\\ws'), true);
-  assert.equal(underRoots(roots, 'C:\\w\\wsx\\a.txt'), false, 'a sibling folder whose name starts the same is outside');
-  assert.equal(underRoots(roots, 'C:\\w\\ws\\..\\secret.txt'), false);
+  assert.equal(underRoots(roots, W + S + 'ws' + S + 'a' + S + 'b.txt'), true);
+  assert.equal(underRoots(roots, W + S + 'ws'), true);
+  assert.equal(underRoots(roots, W + S + 'wsx' + S + 'a.txt'), false, 'a sibling folder whose name starts the same is outside');
+  assert.equal(underRoots(roots, W + S + 'ws' + S + '..' + S + 'secret.txt'), false);
   assert.equal(underRoots(roots, ''), false);
   assert.equal(underRoots(roots, null), false);
 });

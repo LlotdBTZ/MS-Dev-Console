@@ -8,7 +8,7 @@ const { spawnSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { candidates, choiceOf, choiceProblem, staleDeps, restorePatch, claudeReady } = require('../../scripts/smoke-release');
+const { candidates, choiceOf, choiceProblem, staleDeps, restorePatch, claudeReady, signInGaps } = require('../../scripts/smoke-release');
 
 const profile = { id: 'p1', name: 'Lab', cloud: 'commercial', tenant: 'contoso.example', graphTenantId: 'tid-contoso', graphUpn: 'admin@contoso.example' };
 
@@ -88,4 +88,31 @@ test('without a terminal nothing can choose the TEST tenant, and nothing is star
   assert.equal(r.status, 1);
   assert.match(r.stderr, /needs you at a terminal/);
   assert.equal(fs.existsSync(path.join(root, 'userData', 'smoke-test-tenant.json')), false);
+});
+
+test('a missing sign-in is named with the exact fix, and a portal sign-in does not count', () => {
+  const claudeIn = { active: 'a1', accounts: [{ id: 'a1', signedIn: true }] };
+  assert.deepEqual(signInGaps({ ok: true, connected: true }, claudeIn), []);
+  // Not connected: the app's own connection is missing, whatever a portal holds.
+  const ms = signInGaps({ ok: true, connected: false }, claudeIn);
+  assert.equal(ms.length, 1);
+  assert.equal(ms[0].what, 'microsoft');
+  assert.match(ms[0].fix, /Switch Microsoft account/);
+  assert.match(ms[0].fix, /portal page does not count/);
+  // An error reading the status is a stop, never a reason to switch the
+  // account: a refused read, no answer, or Microsoft failing while the
+  // connection is still held.
+  assert.deepEqual(signInGaps({ ok: false, error: 'refused' }, claudeIn).map((g) => [g.what, g.error]), [['error', 'refused']]);
+  assert.equal(signInGaps(null, claudeIn)[0].what, 'error');
+  assert.deepEqual(signInGaps({ ok: true, connected: true, error: 'Microsoft answered HTTP 503' }, claudeIn).map((g) => g.what), ['error']);
+  // A signed-out Claude account names which one, with its id to open.
+  const out = signInGaps({ ok: true, connected: true }, { active: 'a2', accounts: [{ id: 'a1', signedIn: true }, { id: 'a2', signedIn: false }] });
+  assert.deepEqual(out.map((g) => [g.what, g.id]), [['claude', 'a2']]);
+  assert.match(out[0].fix, /account 2 of 2/);
+  // No account at all cannot be opened: no id.
+  const none = signInGaps({ ok: true, connected: true }, { active: 'zz', accounts: [] });
+  assert.equal(none[0].what, 'claude');
+  assert.equal(none[0].id, undefined);
+  // Both missing: Microsoft first, as the test needs it first.
+  assert.deepEqual(signInGaps({ ok: true, connected: false }, { active: 'a1', accounts: [{ id: 'a1', signedIn: false }] }).map((g) => g.what), ['microsoft', 'claude']);
 });

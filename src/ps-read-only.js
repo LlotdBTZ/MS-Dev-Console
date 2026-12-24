@@ -93,6 +93,19 @@ const PS_READ_ALIASES = new Map([
   ['gl', 'get-location'], ['gp', 'get-itemproperty'], ['gps', 'get-process'],
   ['gsv', 'get-service'], ['gu', 'get-unique'], ['sls', 'select-string'],
 ]);
+// PowerShell 7 on macOS and Linux does not define the aliases whose names are
+// ordinary Unix programs, so there the name runs that program instead: `sort -o
+// file` writes a file, `write` messages a terminal. Four on the list above are
+// among them. Off Windows they are not aliases here either, so they are refused
+// like any other program (psIsReadOnly's platform).
+const UNIX_NATIVE = new Set(['cat', 'ls', 'sort', 'write']);
+const NO_NATIVE = new Set();
+let nativeHere = process.platform === 'win32' ? NO_NATIVE : UNIX_NATIVE;
+// The cmdlet a read alias stands for on this platform, or undefined.
+function readAlias(lower) {
+  return nativeHere.has(lower) ? undefined : PS_READ_ALIASES.get(lower);
+}
+
 // What proves the command asked the service something. The *-Object cmdlets
 // measure and shape the pipeline rather than the tenant, so they do not count.
 const PS_RETRIEVE_VERB = /^(get|test|measure|search|find|resolve|read)-/i;
@@ -277,7 +290,7 @@ function psCommandWordOk(word, code, after, ctx) {
   if (PS_KEYWORDS.has(lower)) return true;
   // An alias, judged by the cmdlet it resolves to rather than by being an
   // alias. Anything not on the closed list falls through and is refused.
-  if (PS_READ_ALIASES.has(lower)) return psCmdletAllowed(PS_READ_ALIASES.get(lower));
+  if (readAlias(lower)) return psCmdletAllowed(readAlias(lower));
   // A number or a range is a value, not an invocation. Spelled out rather than
   // "starts with a digit", so 7z.exe is not mistaken for one.
   if (/^\d+(\.\d+)?([eE][-+]?\d+)?([kmgtp]b)?[ld]?$/i.test(word)) return true;
@@ -418,7 +431,7 @@ function psCommandsOk(code) {
       const lower = word.toLowerCase();
       if (expect) {
         if (!psCommandWordOk(word, code, i, ctx)) return REFUSED;
-        const alias = PS_READ_ALIASES.get(lower);
+        const alias = readAlias(lower);
         if (alias && psIsRetrieval(alias)) retrieves = true;
         // After a pipe, foreach is the ForEach-Object alias; at the start of a
         // statement it is the loop keyword.
@@ -426,7 +439,7 @@ function psCommandsOk(code) {
         const isKey = ctx[ctx.length - 1] === 'hash' && /^[ \t]*=(?!=)/.test(code.slice(i));
         if (!isKey) {
           const base = lower.split('\\').pop();
-          const kind = keyword ? null : PS_BLOCK_RUNNERS.get(PS_READ_ALIASES.get(base) || base);
+          const kind = keyword ? null : PS_BLOCK_RUNNERS.get(readAlias(base) || base);
           runners[ctx.length] = kind ? { kind, compares: false } : null;
         }
         expect = keyword;
@@ -468,7 +481,19 @@ function psTypesOk(code) {
   return !/-as\b(?!\s*\[\s*[A-Za-z_])/i.test(code);
 }
 
-function psIsReadOnly(command) {
+// platform is where the PowerShell session runs (the bridge's pwsh runs on
+// this computer), for the aliases above that are programs off Windows.
+function psIsReadOnly(command, { platform = process.platform } = {}) {
+  const was = nativeHere;
+  nativeHere = platform === 'win32' ? NO_NATIVE : UNIX_NATIVE;
+  try {
+    return psIsReadOnlyHere(command);
+  } finally {
+    nativeHere = was;
+  }
+}
+
+function psIsReadOnlyHere(command) {
   const raw = String(command || '').trim();
   if (!raw) return false;
   // The bridge hands PowerShell real UTF-8 (src/powershell.js), and PowerShell's

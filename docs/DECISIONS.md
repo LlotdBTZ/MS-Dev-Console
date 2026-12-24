@@ -4,6 +4,92 @@ Significant design and architecture decisions, newest first. Each entry says
 what was decided, what else was considered, and why. The code comments at the
 places named carry the detail.
 
+## 2026-12-23 - The Section 9.6 guard's shell reading is best effort
+
+**Decision.** The guard (`src/service-guard.js`) keeps its hand-written reader of
+bash and zsh. Two rounds of fixes taught it case items, fish and wsl, quoted and
+backtick substitutions, here-documents, ANSI-C strings, arithmetic and command
+position, and it refuses as "unchecked" what it sees it cannot follow (an unclosed
+case, a stray `)`, a nested escaped backtick, an ANSI-C escape it cannot decode, a
+wsl option it does not know). After that round it is documented as best effort in
+SECURITY.md rather than extended for each new spelling. Behind the reader sits a
+backstop: a guarded command written out anywhere in a shell command's text is
+refused as "unchecked" while a client is restricted, even where the reader found
+no way it runs (`guardedText`). Where the reader must choose between reading
+something strictly and as a guess, it reads strictly unless the program is known
+not to be a shell. After round 5 (2026-12-23) further spellings are left to the
+backstop rather than fixed one by one.
+
+**Considered.** Fixing every spelling each review finds (every round so far found
+more, and some fixes broke ordinary commands such as heredoc commit messages);
+refusing any shell command with a construct the reader cannot model while a client
+is restricted (would refuse most real scripts); a real shell parser (a larger change
+of its own, still open).
+
+**Why (backstop).** Each review round found another way text reaches a shell (a
+process substitution, `git --config-env`, `printf` escapes, a here-string); matching
+the command's own text catches every such spelling while the command is written
+out, at the cost of refusing a commit message or PR body that quotes one, only while
+a client is restricted.
+
+**Why.** Refusing commands while a client is restricted is a backstop, not the only
+control: in Approve mode every shell command raises a card the operator reads, and
+graph_write and azure_write, which most changes go through, are read from their
+method, path and body. Over-refusal in the reader blocks real work for restricted
+clients, so each new fail-closed rule is weighed against ordinary commands.
+
+## 2026-12-22 - The shell Terraform and AWS refusals stay best effort
+
+**Decision.** The checks that refuse Terraform and the AWS CLI inside a shell command
+(`shellInvokes` in `src/assistant.js`) keep reading the text with patterns. After the
+POSIX review they look past wrappers, shell keywords, redirections, quoted
+VAR= prefixes, eval, find -exec and command substitutions, failing closed where a
+substitution could be the command word. They do not see a name held in a variable,
+a backslash escape, a `${VAR:-default}`, an alias, a function or a script file, and
+SECURITY.md lists that as a known gap.
+
+**Considered.** Adding each new spelling as it was found (four review rounds in a row
+found more), refusing every command whose program name is computed at run time
+(would refuse `"$PYTHON" script.py` and `$EDITOR` in every mode), and a real shell
+parser (a larger change of its own).
+
+**Why.** It is a second line, not the gate: in Approve mode every shell command raises
+a card, and `terraform_run` with the profile's isolated credentials is how Terraform is
+meant to run. The Section 9.6 guard, which refuses in every mode, was fixed for
+loops, conditions, redirections and nesting in the same PR, and fails closed when a
+script nests too deeply to read.
+
+## 2026-12-22 - macOS and Linux builds
+
+**Decision.** Branch feature/cross-platform-foundation starts the ports. One module,
+`src/platform.js`, answers "which OS is this" for the rest; features with a
+Windows-only implementation say they are not available rather than fail. Installers
+are built by a `desktop` job in the Release workflow, on GitHub's macOS (Apple Silicon:
+dmg and zip) and Linux (x64: AppImage and deb) runners, after the Windows build job has
+passed every gate, and kept as workflow artifacts (installer-mac, installer-linux) for a
+week. They are not published: the publish job takes only the Windows files and does not
+wait for the desktop job, so a failed macOS or Linux build never holds up a Windows
+release. The macOS build is signed ad hoc (Apple Silicon runs nothing unsigned) and the
+job verifies that signature; it is not signed with a Developer ID or notarized. Updates install themselves only on Windows and from a Linux
+AppImage; an unsigned Mac build cannot (Squirrel.Mac checks the signature), so a Mac
+copy is updated by hand. Voice input is Windows-only until there are pinned
+whisper.cpp builds for the others. On Linux, a secret is stored only in a named secret
+store (libsecret or KWallet); safeStorage's "basic_text" fallback counts as none. Unit
+tests run on Linux in a new Portable check workflow, reporting without failing until
+the Windows-path assumptions in the tests are fixed; Linux only, since macOS minutes
+cost ten times as much.
+
+**Considered.** One combined build job per OS running every gate (three times the
+minutes, and the signed-in gate is per commit, not per OS). Shipping x64 Macs too (npm
+installs only the host architecture's bundled claude and codex binaries, so an x64
+build on an arm64 runner would ship without them). Disabling Chromium's sandbox for
+the AppImage (refused: the sandbox is a control this app relies on).
+
+**Why.** The operator asked for macOS and Linux versions and installers for all three.
+The Windows gates stay the gate; the new jobs only build what that commit already
+passed. Publishing a macOS or Linux build waits on the open items in the backlog: the
+file fence and command gates reviewed for POSIX, and a real run on each OS.
+
 ## 2026-12-22 - The public copy publishes its own releases
 
 **Decision.** This public repository publishes installers as its own GitHub releases, and

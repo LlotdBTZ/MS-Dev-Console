@@ -1,5 +1,6 @@
 // Smoke test: launches the real app from source and drives it over the Chrome
-// DevTools Protocol. Run with `npm run smoke` (Windows, with a desktop session).
+// DevTools Protocol. Run with `npm run smoke` (Windows, with a desktop session;
+// on Linux under a display, as the Portable check runs it with xvfb-run).
 //
 // It starts from an empty throwaway folder (FLIGHTDECK_DEV_ROOT, see the top of
 // src/main.js), so it never touches the developer's Flightdeck-Dev profiles or
@@ -79,7 +80,18 @@ async function run(main, restore) {
     closeModal();
     return out;
   })()`);
-  check('main: saved sign-in is available and New profile enables its fields', vaultOn === true && !dialog.note && !dialog.user && !dialog.pass, JSON.stringify({ vaultOn, ...dialog }));
+  // The vault must be on: Windows has DPAPI and macOS the Keychain, and a
+  // Linux desktop has its keyring. Only where the run says there is none
+  // (SMOKE_EXPECT_VAULT=0: the Linux CI runner, or WSL), as secret-box.js then
+  // refuses Chromium's basic_text, must the dialog say so instead and keep
+  // its fields off. Asked for, not inferred from the state, so a vault that
+  // breaks cannot pass as a missing keyring; Windows ignores it.
+  const mustHaveVault = process.platform === 'win32' || process.env.SMOKE_EXPECT_VAULT !== '0';
+  if (mustHaveVault) {
+    check('main: saved sign-in is available and New profile enables its fields', vaultOn === true && !dialog.note && !dialog.user && !dialog.pass, JSON.stringify({ vaultOn, ...dialog }));
+  } else {
+    check('main: with no keyring, New profile says so and keeps the sign-in fields off', !!dialog.note && dialog.user && dialog.pass, JSON.stringify({ vaultOn, ...dialog }));
+  }
 
   // The popped-out assistant.
   await main.evaluate('window.cockpit.assistantPopout()');
@@ -235,7 +247,13 @@ async function run(main, restore) {
     const saved = await state(main, 's.profile && { has: s.profile.hasPassword, unreadable: s.profile.passwordUnreadable }');
     let onDisk = '';
     try { onDisk = fs.readFileSync(path.join(ROOT, 'userData', 'flightdeck-vault.json'), 'utf8'); } catch { onDisk = ''; }
-    check('main: a saved password is stored, readable, and encrypted on disk', !!(saved && saved.has && !saved.unreadable && onDisk.includes(pw.id) && !onDisk.includes(plain)), JSON.stringify(saved));
+    // With no keyring (a Linux runner, see the New profile check above) the
+    // vault refuses to keep it, and it must not reach the disk either.
+    if (mustHaveVault) {
+      check('main: a saved password is stored, readable, and encrypted on disk', !!(saved && saved.has && !saved.unreadable && onDisk.includes(pw.id) && !onDisk.includes(plain)), JSON.stringify(saved));
+    } else {
+      check('main: with no keyring, a password is not kept, on disk or off', !!(saved && !saved.has && !onDisk.includes(plain)), JSON.stringify(saved));
+    }
     await main.evaluate(`window.cockpit.profileSave(${JSON.stringify({ ...pw, removePassword: true })})`);
     await sleep(1200);
     check('main: removing the password clears it', (await state(main, 's.profile && s.profile.hasPassword')) === false);

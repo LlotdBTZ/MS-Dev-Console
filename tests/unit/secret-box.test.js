@@ -40,6 +40,9 @@ function fakeSafeStorage({ available = true, rotate = false } = {}) {
     hold() { holding = true; },
     release() { holding = false; while (held.length) held.shift()(); },
     isAsyncEncryptionAvailable: async () => available,
+    // A real secret store, so the box works when these tests run on Linux
+    // (src/secret-box.js STRONG_LINUX; tests/unit/secret-box-linux.test.js has the weak ones).
+    getSelectedStorageBackend: () => 'gnome_libsecret',
     encryptStringAsync: async (s) => {
       if (holding) await new Promise((r) => held.push(r));
       return Buffer.from('enc:' + s);

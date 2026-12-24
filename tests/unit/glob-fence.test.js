@@ -46,3 +46,39 @@ test('braces cannot spell a way into another profile\'s files', (t) => {
   assert.ok(reach('{a,b}'.repeat(12)), 'too many patterns to judge is refused');
   for (const p of ['**/*.{md,txt}', '{src/a,src/b}/*.js', '*.md']) assert.equal(reach(p), false, p);
 });
+
+test('Glob reads a relative pattern from its own path field, and the fence judges it from there too', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flightdeck-glob-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const ws = path.join(root, 'data', 'ws-a');
+  const other = path.join(root, 'data', 'ws-b');
+  for (const d of [path.join(ws, 'sub'), other]) fs.mkdirSync(d, { recursive: true });
+  const profile = { id: 'a', name: 'A', cloud: 'commercial', tenant: 'contoso', workspace: ws };
+  const store = { data: { profiles: [profile], mailboxes: [] }, save() {}, flush() {}, activeProfile: () => profile };
+  const a = new Assistant({ store, dataDir: path.join(root, 'data'), userDataDir: path.join(root, 'ud'), cloudName: (c) => c });
+  a._crossTenantRoots = () => [{ path: other, kind: 'private' }];
+  a._privateCarveOuts = () => [ws];
+  // From the workspace, ../../ws-b is outside data; from sub it is ws-b.
+  assert.ok(a._touchesTicketRepo(profile, 'Glob', { path: path.join(ws, 'sub'), pattern: '../../ws-b/*.md' }));
+  assert.ok(a._touchesTicketRepo(profile, 'Glob', { path: 'sub', pattern: '../../ws-b/*.md' }), 'a relative path field is read from the workspace');
+  assert.equal(a._touchesTicketRepo(profile, 'Glob', { path: path.join(ws, 'sub'), pattern: '*.md' }), false);
+  assert.equal(a._touchesTicketRepo(profile, 'Glob', { pattern: '../ws-a/*.md' }), false);
+});
+
+test('Glob judges its pattern from the path field with ~ expanded too', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'flightdeck-glob-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const home = path.join(root, 'home');
+  const ws = path.join(root, 'data', 'ws-a');
+  const other = path.join(root, 'data', 'ws-b');
+  for (const d of [path.join(home, 'sub'), ws, other]) fs.mkdirSync(d, { recursive: true });
+  const profile = { id: 'a', name: 'A', cloud: 'commercial', tenant: 'contoso', workspace: ws };
+  const store = { data: { profiles: [profile], mailboxes: [] }, save() {}, flush() {}, activeProfile: () => profile };
+  const a = new Assistant({ store, dataDir: path.join(root, 'data'), userDataDir: path.join(root, 'ud'), cloudName: (c) => c });
+  a.storeEnv = { HOME: home, USERPROFILE: home };
+  a._crossTenantRoots = () => [{ path: other, kind: 'private' }];
+  a._privateCarveOuts = () => [ws];
+  // ~/sub/../../data/ws-b is the other workspace once ~ is the home folder.
+  assert.ok(a._touchesTicketRepo(profile, 'Glob', { path: '~/sub', pattern: '../../data/ws-b/*.md' }));
+  assert.equal(a._touchesTicketRepo(profile, 'Glob', { path: '~/sub', pattern: '*.md' }), false);
+});

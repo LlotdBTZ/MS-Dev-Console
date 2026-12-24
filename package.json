@@ -1,7 +1,7 @@
 {
   "name": "flightdeck",
   "productName": "Microsoft Dev Console",
-  "version": "3.7.46",
+  "version": "3.7.47",
   "description": "Windowed workspace for Microsoft admin portals across Commercial and GCC High clouds",
   "main": "src/main.js",
   "author": "Joseph Muell",
@@ -18,14 +18,19 @@
     "smoke": "node tests/smoke/app.smoke.js",
     "smoke:signed-in": "node tests/smoke/signed-in.smoke.js",
     "smoke:release": "node scripts/smoke-release.js",
+    "smoke:deb": "node tests/smoke/deb.smoke.js",
     "pack": "electron-builder --win --dir --publish never",
     "dist": "electron-builder --win --publish never",
-    "release": "node scripts/release.js"
+    "release": "node scripts/release.js",
+    "dist:win": "electron-builder --win --publish never",
+    "dist:mac": "electron-builder --mac --publish never",
+    "dist:linux": "electron-builder --linux --publish never",
+    "release:files": "node scripts/release-files.js"
   },
   "dependencies": {
-    "@anthropic-ai/claude-agent-sdk": "0.3.345",
+    "@anthropic-ai/claude-agent-sdk": "0.3.347",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "@openai/codex-sdk": "0.176.0",
+    "@openai/codex-sdk": "0.177.4",
     "@xterm/addon-fit": "0.11.0",
     "@xterm/xterm": "6.0.0",
     "docx": "9.16.2",
@@ -37,7 +42,7 @@
     "@eslint/js": "10.0.1",
     "electron": "45.8.1",
     "electron-builder": "26.18.0",
-    "eslint": "10.16.0",
+    "eslint": "10.17.0",
     "globals": "17.15.0"
   },
   "build": {
@@ -92,6 +97,54 @@
       "owner": "LlotdBTZ",
       "repo": "MS-Dev-Console",
       "releaseType": "release"
+    },
+    "mac": {
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "icon": "build/icon-512.png",
+      "category": "public.app-category.developer-tools",
+      "artifactName": "Microsoft-Dev-Console-${version}-${arch}.${ext}",
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false,
+      "files": [
+        "!vendor/whisper/**"
+      ],
+      "identity": "-"
+    },
+    "linux": {
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon-512.png",
+      "category": "Development",
+      "maintainer": "LlotdBTZ <LlotdBTZ@users.noreply.github.com>",
+      "artifactName": "Microsoft-Dev-Console-${version}-${arch}.${ext}",
+      "files": [
+        "!vendor/whisper/**"
+      ]
     }
   },
   "overrides": {

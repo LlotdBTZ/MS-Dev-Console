@@ -162,7 +162,9 @@ test('a shell command carrying such a spelling is refused, unless it is exactly 
   assert.deepEqual(touched, []);
 });
 
-test('a \\\\?\\ drive path and a workspace path are still allowed', async (t) => {
+// \\?\ is Windows' verbatim prefix; on macOS and Linux it is not a path form at
+// all, and a string starting with it is refused (the fence fails closed there).
+test('a \\\\?\\ drive path and a workspace path are still allowed', { skip: process.platform !== 'win32' && 'the \\\\?\\ prefix exists only on Windows' }, async (t) => {
   const { a, profile, ws } = setup(t);
   for (const p of [path.join(ws, 'a.txt'), B + B + '?' + B + path.join(ws, 'a.txt')]) {
     const r = await run(a, profile, 'approve', 'Read', { file_path: p });

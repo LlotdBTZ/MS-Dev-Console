@@ -130,6 +130,18 @@ built-ins, so they add no dependencies.
   `src/main.js`), so it never touches `%APPDATA%\Flightdeck-Dev` or your real
   Documents folders, and signs in to nothing. The folder is deleted afterwards unless a
   check failed or `SMOKE_KEEP=1` is set; it holds screenshots and `main-process.log`.
+  It requires saved sign-in to work (DPAPI, the macOS Keychain, a Linux keyring). On a
+  Linux machine with no keyring (the Portable check's runner, WSL) set
+  `SMOKE_EXPECT_VAULT=0`: it then checks that New profile says saved sign-in is
+  unavailable and that no password is kept. Windows ignores it. On Linux the Portable
+  check runs it on every PR under `xvfb-run`, with the sandbox on.
+
+- `npm run smoke:deb` (Linux) checks the installed .deb from outside, as an installed
+  build refuses the DevTools port the smoke test drives: every renderer runs sandboxed
+  (seccomp on, through the setuid helper or user namespaces), a launch with `--remote-debugging-port` is refused, and a plain launch shows
+  its window, logs no fault and quits. Run it after `sudo apt-get install ./dist/*.deb`,
+  under a display; it uses a throwaway HOME. The Portable check builds, installs and runs
+  it on every PR.
 
 - `npm run smoke:signed-in` runs `tests/smoke/signed-in.smoke.js` against a copy that is
   already running and signed in, so the agent itself is exercised. Start the app with a debug
@@ -149,9 +161,13 @@ built-ins, so they add no dependencies.
   packages, starts the dev copy itself, opens the TEST tenant, sets Claude and Approve mode,
   runs the test, puts the assistant's settings back and quits the app. The first run asks
   which profile is the TEST tenant; the answer stays in `%APPDATA%\Flightdeck-Dev`, and it
-  asks again if that profile later points at another tenant or organization. It signs in to
-  nothing: an expired sign-in stops it, to be renewed with `npm start`. `-- --choose` changes
-  the tenant, and `-- --try` tests any commit and records nothing.
+  asks again if that profile later points at another tenant or organization. It never signs
+  in by itself, but a missing sign-in no longer stops it: it opens the profile's Microsoft
+  sign-in window (the app's own connection, the profile menu's Switch Microsoft account; a
+  sign-in on a portal page does not count) or the Claude account's sign-in, waits up to five
+  minutes for you to finish it, and carries on. `-- --check` does only that and quits: run it
+  at the start of a release, before raising the version. `-- --choose` changes the tenant, and
+  `-- --try` tests any commit and records nothing.
 
 Run `npm run check`, `npm run lint` and `npm test` after every change, `npm run smoke` after changes to
 `main.js`, either preload (`preload.js`, `no-passkeys-preload.js`) or the renderer, and `npm run smoke:signed-in` after changes to the
