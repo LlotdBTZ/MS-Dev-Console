@@ -7,15 +7,40 @@
 // removes them. The async methods replace them one for one, and data the sync
 // methods wrote reads back through decryptStringAsync (checked on 45.3.4), so
 // nothing on disk is re-encrypted for the move. On Windows both use DPAPI,
-// bound to the signed-in Windows user and the application name.
+// bound to the signed-in Windows user and the application name. On macOS the
+// key is in the login Keychain. On Linux it is in the desktop's secret service
+// (GNOME libsecret or KWallet), and where there is none Electron falls back to
+// "basic_text": a key built into Chromium, the same on every machine, which
+// protects nothing. Only a named secret store counts as available here
+// (STRONG_LINUX), so a secret is refused rather than stored under that.
 //
 // Every secret is stored as base64 text, as before. Errors are thrown with a
 // fixed message and never carry the plaintext or the ciphertext.
 'use strict';
 
-// safeStorage is passed in so tests can stand in for it without Electron.
-function createSecretBox(safeStorage) {
+// The Linux backends that are a real secret store, as Electron names them. A
+// list of the good ones rather than the bad: basic_text, 'unknown', an empty
+// answer, and any name a later Electron adds all count as no protection until
+// someone looks at it and adds it here.
+const STRONG_LINUX = new Set(['gnome_libsecret', 'kwallet', 'kwallet5', 'kwallet6']);
+
+// safeStorage is passed in so tests can stand in for it without Electron, and
+// platform so they can ask about Linux from any OS.
+function createSecretBox(safeStorage, { platform = process.platform } = {}) {
   let availableOnce = false;
+
+  // On Linux, whether safeStorage chose a real secret store. Asked after the
+  // availability check, which is what makes it choose. Anything it cannot
+  // answer counts as no.
+  function strongBackend() {
+    if (platform !== 'linux') return true;
+    try {
+      const backend = safeStorage.getSelectedStorageBackend();
+      return STRONG_LINUX.has(backend);
+    } catch {
+      return false;
+    }
+  }
 
   // Whether this PC can encrypt. Asked before every encrypt, because a write
   // that cannot be protected must not happen at all. A true answer is kept:
@@ -24,7 +49,7 @@ function createSecretBox(safeStorage) {
   async function available() {
     if (availableOnce) return true;
     try {
-      availableOnce = (await safeStorage.isAsyncEncryptionAvailable()) === true;
+      availableOnce = (await safeStorage.isAsyncEncryptionAvailable()) === true && strongBackend();
     } catch {
       availableOnce = false;
     }
@@ -84,4 +109,4 @@ function secretBox() {
   return shared;
 }
 
-module.exports = { createSecretBox, secretBox, isUnavailable };
+module.exports = { createSecretBox, secretBox, isUnavailable, STRONG_LINUX };

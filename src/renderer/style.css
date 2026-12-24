@@ -80,6 +80,10 @@ button { font-family: inherit; cursor: pointer; }
      suspect; that is reverted. */
   -webkit-app-region: drag;
   width: env(titlebar-area-width, 100%);
+  /* macOS puts its window buttons at the left, and titlebar-area-x is where the
+     free area starts after them. 0 on Windows and Linux, whose buttons are at
+     the right (which titlebar-area-width already leaves out). */
+  margin-left: env(titlebar-area-x, 0px);
 }
 #bar button, #bar #cloud-rail { -webkit-app-region: no-drag; }
 

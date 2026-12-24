@@ -200,6 +200,7 @@ flowchart LR
 - Profiles, tenants, mailbox connections, playbooks, and window state are stored on your PC: settings under `%APPDATA%\Flightdeck Dev`, and playbooks, tickets and workspaces under `Documents\Microsoft Dev Console` (with OneDrive, in your OneDrive Documents folder).
 - Saved passwords and connection tokens are encrypted with your Windows account key (DPAPI), and so are the portal sign-in cookies on disk.
 - Assistant changes are recorded in the profile's audit log.
+- While a client is past due, under a suspension notice or suspended (Section 9.6 of the client agreement), the assistant refuses changes to that tenant's retention, audit, legal hold and administrator access, in any mode and whoever asks (src/service-guard.js). Graph and Azure writes are read from their method, path and body; shell commands are read the way the shell does, best effort by decision, with a backstop that refuses a guarded command written anywhere in the command (SECURITY.md, known gaps). The operator can still make the change in the portal.
 - The installed app is locked down at build time: it cannot be started as plain Node, have code injected through `NODE_OPTIONS`, or have a debugger attached (`--inspect`), it refuses to start with Chromium's remote debugging switches, and it refuses an `app.asar` that has been edited.
 - Every window and view is sandboxed and context-isolated, without Node, and a unit test holds that.
 
@@ -207,7 +208,7 @@ SECURITY.md is the threat model: what is protected, from whom, the controls at e
 
 ## Requirements
 
-- Windows 10 or Windows 11, 64-bit.
+- Windows 10 or Windows 11, 64-bit. macOS (Apple Silicon) and Linux (x64 AppImage and .deb) builds are made by the Release workflow and tested on Linux in CI, but are not published yet: they wait for a first run on a real Mac and Linux desktop.
 - For the AI assistant only, one of: a Claude subscription (the bundled Claude CLI, signed in once from inside the app), an OpenAI account for Codex, or a Custom API endpoint. The portals and the vault work without any of them. The phone link needs a claude.ai Pro or Max sign-in.
 - For Google Cloud profiles: the Google Cloud CLI (gcloud) installed on this PC.
 - For updates: the GitHub CLI (`gh`) signed in as the account that owns the release repository (see Updates). A build from this public copy has no release feed until you point it at your own.
@@ -256,6 +257,7 @@ Releases are built on GitHub's machines by the Release workflow (`.github/workfl
 
 ```mermaid
 flowchart TD
+    Pre["npm run smoke:release -- --check:<br/>the TEST tenant is signed in<br/>(it opens any sign-in that lapsed)"] --> Bump
     Bump["Raise the version in package.json,<br/>add its CHANGELOG.md section,<br/>merge to main"] --> Signed["Run npm run smoke:release<br/>on that commit (TEST tenant)"]
     Signed --> Status["It posts a smoke:signed-in<br/>commit status on GitHub"]
     Status --> Check["Release workflow, Publish unticked:<br/>check and build only"]
@@ -287,6 +289,8 @@ npm test                        # unit tests (Node's built-in runner)
 npm run smoke                   # launch the app against a throwaway folder and drive it
 npm run smoke:signed-in         # real agent turns on a running, signed-in TEST tenant
 npm run smoke:release           # the same for a release: starts the app, tests, records, quits
+npm run smoke:release -- --check  # only check the TEST tenant's sign-ins (opens any that lapsed)
+npm run smoke:deb               # Linux: check an installed .deb from outside
 npm run pack                    # unpacked build in dist\win-unpacked
 npm run dist                    # NSIS installer in dist\
 ```
@@ -309,7 +313,7 @@ DEVELOPMENT.md has the full setup, the VS Code debug configurations, and how the
 In the private fork, where development happens:
 
 - Every change is made on its own branch and merged to `main` through a pull request, after a code review.
-- Each pull request runs the PR check on Windows: syntax, lint, unit tests, an advisory audit of the packages that ship, and npm registry signatures. Docs-only changes skip it.
+- Each pull request runs the PR check on Windows: syntax, lint, unit tests, the smoke test (the app started and driven on the runner), an advisory audit of the packages that ship, and npm registry signatures. The Portable check runs the unit tests and the smoke test on Linux as well, and builds, installs and checks the Linux .deb (its renderers sandboxed, the debugging port refused). Docs-only changes skip both; the secret scan runs on every PR.
 - Dependencies are pinned to exact versions. Dependabot opens weekly, grouped update PRs (and reports new advisories), each waiting 7 days after a release before it is proposed. Agent SDK minors and every major come on their own. This public copy has no Dependabot of its own: updated dependencies arrive with each refresh.
 - Every GitHub Action is pinned to a commit, workflows run with read-only tokens, gitleaks hooks on the maintainer's machine block secrets before a commit or push, and a gitleaks workflow scans every push to main and every PR (here too).
 - Releases are built in CI and gated as described in Publishing a release. Design decisions and their reasons are logged in docs/DECISIONS.md; the backlog is kept in the private fork.

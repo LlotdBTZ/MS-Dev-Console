@@ -49,14 +49,30 @@ function signer({ installed = true, child = fakeChild(), runs = {} } = {}) {
 
 const LIST = { 'auth list --format=json': { code: 0, stdout: JSON.stringify([{ account: 'admin@contoso.example', status: 'ACTIVE' }]) } };
 
-test('the SDK is run through its bundled Python, never gcloud.cmd, and only with a bundled Python', () => {
-  const have = new Set([path.join('C:\\gc\\bin', 'gcloud.cmd'), path.join('C:\\gc', 'platform', 'bundledpython', 'python.exe'), path.join('C:\\gc', 'lib', 'gcloud.py')]);
-  const cmd = g.locate({ Path: 'C:\\Windows;C:\\gc\\bin' }, (p) => have.has(p));
-  assert.equal(cmd.file, path.join('C:\\gc', 'platform', 'bundledpython', 'python.exe'));
-  assert.deepEqual(cmd.args, [path.join('C:\\gc', 'lib', 'gcloud.py')]);
-  const noPython = new Set([path.join('C:\\gc\\bin', 'gcloud.cmd'), path.join('C:\\gc', 'lib', 'gcloud.py')]);
-  assert.equal(g.locate({ Path: 'C:\\gc\\bin' }, (p) => noPython.has(p)), null);
-  assert.equal(g.locate({}, () => false), null);
+test('Windows: the SDK is run through its bundled Python, never gcloud.cmd, and only with a bundled Python', () => {
+  const w = path.win32;
+  const have = new Set([w.join('C:\\gc\\bin', 'gcloud.cmd'), w.join('C:\\gc', 'platform', 'bundledpython', 'python.exe'), w.join('C:\\gc', 'lib', 'gcloud.py')]);
+  const cmd = g.locate({ Path: 'C:\\Windows;C:\\gc\\bin' }, (p) => have.has(p), 'win32');
+  assert.equal(cmd.file, w.join('C:\\gc', 'platform', 'bundledpython', 'python.exe'));
+  assert.deepEqual(cmd.args, [w.join('C:\\gc', 'lib', 'gcloud.py')]);
+  const noPython = new Set([w.join('C:\\gc\\bin', 'gcloud.cmd'), w.join('C:\\gc', 'lib', 'gcloud.py')]);
+  assert.equal(g.locate({ Path: 'C:\\gc\\bin' }, (p) => noPython.has(p), 'win32'), null);
+  assert.equal(g.locate({}, () => false, 'win32'), null);
+});
+
+test('macOS and Linux: the gcloud script itself, from PATH or where installers put it', () => {
+  for (const platform of ['darwin', 'linux']) {
+    // PATH first, relative entries ignored.
+    const onPath = g.locate({ PATH: 'bin:/home/a/tools/google-cloud-sdk/bin:/usr/bin' }, (p) => p === '/home/a/tools/google-cloud-sdk/bin/gcloud' || p === '/usr/bin/gcloud', platform);
+    assert.deepEqual(onPath, { file: '/home/a/tools/google-cloud-sdk/bin/gcloud', args: [], root: '/home/a/tools/google-cloud-sdk' });
+    // A Dock-launched app's PATH has no Homebrew folder; the known places are searched too.
+    assert.equal(g.locate({ PATH: '/usr/bin:/bin' }, (p) => p === '/opt/homebrew/bin/gcloud', platform).file, '/opt/homebrew/bin/gcloud');
+    // The archive unpacked into the home folder.
+    assert.equal(g.locate({ PATH: '', HOME: '/Users/a' }, (p) => p === '/Users/a/google-cloud-sdk/bin/gcloud', platform).file, '/Users/a/google-cloud-sdk/bin/gcloud');
+    // Never gcloud.cmd or a bundled python.exe off Windows, and nothing found is null.
+    assert.equal(g.locate({ PATH: '/x' }, (p) => p.endsWith('.cmd') || p.endsWith('.exe'), platform), null);
+    assert.equal(g.locate({}, () => false, platform), null);
+  }
 });
 
 test('the sign-in folder is the profile\'s own under userData, never the agents\' folder, and gcloud gets none of the operator\'s variables', () => {
@@ -253,4 +269,44 @@ test('a code is read only from Google\'s code page and only with the sign-in lin
   }
   // A link with no state gives nothing to compare, so no code is read.
   assert.equal(g.codeFromRedirect('https://sdk.cloud.google.com/authcode.html?code=4/0Ab', 'https://accounts.google.com/o/oauth2/auth?client_id=x'), null);
+});
+
+test('macOS and Linux: gcloud runs with its own folder and Homebrew on PATH, and the operator\'s CLOUDSDK_PYTHON only', () => {
+  const base = { PATH: '/usr/bin:/bin', CLOUDSDK_PYTHON: '/opt/homebrew/bin/python3', CLOUDSDK_CORE_ACCOUNT: 'op', GOOGLE_APPLICATION_CREDENTIALS: '/op/key.json' };
+  const env = g.envFor(base, '/ud/gcloud-signin/pg', { command: { file: '/home/a/google-cloud-sdk/bin/gcloud', args: [] }, platform: 'linux' });
+  assert.deepEqual(env.PATH.split(':').slice(0, 5), ['/home/a/google-cloud-sdk/bin', '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin']);
+  assert.equal(env.CLOUDSDK_PYTHON, '/opt/homebrew/bin/python3');
+  assert.notEqual(env.CLOUDSDK_CORE_ACCOUNT, 'op');
+  assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+  // A relative CLOUDSDK_PYTHON would be read against gcloud's working folder: dropped.
+  assert.equal(g.envFor({ CLOUDSDK_PYTHON: 'python3' }, '/d', { platform: 'darwin' }).CLOUDSDK_PYTHON, undefined);
+  // A folder already on PATH is not added twice.
+  const again = g.envFor({ PATH: '/opt/homebrew/bin:/usr/bin' }, '/d', { command: { file: '/opt/homebrew/bin/gcloud' }, platform: 'darwin' });
+  assert.equal(again.PATH, '/opt/homebrew/bin:/usr/local/bin:/usr/bin');
+});
+
+test('Windows: envFor leaves PATH alone and drops CLOUDSDK_PYTHON (the bundled Python runs)', () => {
+  const env = g.envFor({ Path: 'C:\\Windows', CLOUDSDK_PYTHON: 'C:\\py\\python.exe' }, 'C:\\d', { command: { file: 'C:\\gc\\python.exe' }, platform: 'win32' });
+  assert.equal(env.Path, 'C:\\Windows');
+  assert.equal(env.PATH, undefined);
+  assert.equal(env.CLOUDSDK_PYTHON, undefined);
+});
+
+test('macOS and Linux: only a runnable file counts, so the search goes past a folder or a non-executable copy', () => {
+  const files = {
+    '/home/a/tools/gcloud': { dir: true },
+    '/usr/local/bin/gcloud': { noExec: true },
+    '/usr/bin/gcloud': {},
+  };
+  const fakeFs = {
+    constants: { X_OK: 1 },
+    statSync: (f) => { if (!files[f]) throw new Error('ENOENT'); return { isFile: () => !files[f].dir }; },
+    accessSync: (f) => { if (!files[f] || files[f].noExec) throw new Error('EACCES'); },
+  };
+  const check = g.executableCheck(fakeFs);
+  assert.equal(check('/home/a/tools/gcloud'), false);
+  assert.equal(check('/usr/local/bin/gcloud'), false);
+  assert.equal(check('/usr/bin/gcloud'), true);
+  assert.equal(check('/nope'), false);
+  assert.equal(g.locate({ PATH: '/home/a/tools' }, check, 'linux').file, '/usr/bin/gcloud');
 });

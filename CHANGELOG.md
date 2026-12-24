@@ -18,6 +18,28 @@ A section with an empty body is a build that was published with no notes at
 all. Those are kept rather than dropped: the version and the date are still
 history, and the app says no notes were published for them.
 
+## 3.7.47  (2026-12-23)
+
+A stricter check on shell commands for restricted clients, updated assistant
+libraries, and groundwork for macOS and Linux.
+
+- While a client is restricted under Section 9.6, the check on the assistant's shell
+  commands now reads them the way the shell does: case statements, here-documents,
+  substitutions inside quotes, text piped into a shell, git and gh settings that run
+  commands, xargs and more. Anything it cannot follow is refused as "a command this
+  check could not follow". As a backstop, a guarded command written out anywhere in a
+  shell command is refused too, so a commit message or PR description that quotes one
+  is refused while the client is restricted. Unrestricted clients are not affected.
+- The file check on the assistant's searches now also reads a folder written with ~,
+  $HOME or %USERPROFILE%, so a search cannot reach a private folder that way.
+- The Claude and Codex libraries the assistants run on are updated (Claude Agent SDK
+  0.3.347, Codex SDK 0.177.4). Claude now asks before more kinds of shell command
+  (ones with $, brackets, comments or several lines), so you may see a few more
+  approval cards in Approve mode.
+- Groundwork for macOS and Linux versions: the app's paths, terminals, sign-in tools
+  and safety checks now work on both, and every change is tested on Linux. The macOS
+  and Linux installers are built but not published yet; this release is Windows only.
+
 ## 3.7.46  (2026-12-21)
 
 A tidier layout, a header that fits smaller windows, and two new ways to see where

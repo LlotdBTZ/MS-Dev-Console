@@ -27,7 +27,13 @@ const path = require('path');
 
 // Each store: where it is, what to call it, and what it holds.
 //   dir: true for a folder, which counts only when something is in it.
-function storeList(env) {
+//
+// On Windows gcloud keeps its files in %APPDATA%\gcloud and the AWS .NET store is
+// in %LOCALAPPDATA%\AWSToolkit. On macOS and Linux gcloud uses $CLOUDSDK_CONFIG or
+// ~/.config/gcloud, and there is no AWS .NET store (no AWSToolkit folder), so
+// the 'aws-dotnet' entry simply never exists there. The .aws and .boto folders
+// are the same on every OS.
+function storeList(env, platform = process.platform) {
   const e = env && typeof env === 'object' ? env : {};
   const home = e.USERPROFILE || e.HOME || '';
   const local = e.LOCALAPPDATA || '';
@@ -37,8 +43,13 @@ function storeList(env) {
     out.push({ id: 'aws', label: 'AWS CLI configuration and credentials (.aws in your user folder)', path: path.join(home, '.aws'), dir: true });
     out.push({ id: 'boto', label: 'gsutil configuration (.boto in your user folder)', path: path.join(home, '.boto'), dir: false });
   }
-  if (local) out.push({ id: 'aws-dotnet', label: 'AWS .NET credential store (AWSToolkit in Local AppData)', path: path.join(local, 'AWSToolkit'), dir: true });
-  if (roaming) out.push({ id: 'gcloud', label: 'gcloud configuration and credentials (gcloud in AppData)', path: path.join(roaming, 'gcloud'), dir: true });
+  if (platform === 'win32') {
+    if (local) out.push({ id: 'aws-dotnet', label: 'AWS .NET credential store (AWSToolkit in Local AppData)', path: path.join(local, 'AWSToolkit'), dir: true });
+    if (roaming) out.push({ id: 'gcloud', label: 'gcloud configuration and credentials (gcloud in AppData)', path: path.join(roaming, 'gcloud'), dir: true });
+  } else {
+    const gcloud = e.CLOUDSDK_CONFIG || (home ? path.join(home, '.config', 'gcloud') : '');
+    if (gcloud) out.push({ id: 'gcloud', label: 'gcloud configuration and credentials (gcloud in your .config folder)', path: gcloud, dir: true });
+  }
   return out;
 }
 
@@ -64,8 +75,8 @@ function holds(p, dir, fsMod) {
 // 'aws' one, so the operator is told when a token appears in a .aws folder
 // they were already told about: from then on the aws CLI is refused, and the
 // notice is what says why.
-function present(env, fsMod) {
-  const stores = storeList(env).filter((s) => holds(s.path, s.dir, fsMod));
+function present(env, fsMod, platform = process.platform) {
+  const stores = storeList(env, platform).filter((s) => holds(s.path, s.dir, fsMod));
   const aws = stores.find((s) => s.id === 'aws');
   const ssoPath = aws ? path.join(aws.path, 'sso', 'cache') : '';
   const ssoCache = !!aws && holds(ssoPath, true, fsMod);

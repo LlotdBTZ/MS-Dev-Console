@@ -12,7 +12,7 @@ or a known gap.
 | Asset | Where it lives |
 | --- | --- |
 | Signed-in admin sessions for client tenants (portal cookies) | Each profile's Electron session partition (`persist:profile-<id>`) in userData, encrypted on disk by the cookie-encryption fuse |
-| Microsoft refresh tokens, vault passwords, Custom API keys, the AWS SSO token | userData, encrypted with Electron safeStorage (DPAPI, bound to the Windows user) through `src/secret-box.js` |
+| Microsoft refresh tokens, vault passwords, Custom API keys, the AWS SSO token | userData, encrypted with Electron safeStorage through `src/secret-box.js`: DPAPI bound to the Windows user on Windows; the login Keychain on macOS; GNOME libsecret or KWallet on Linux, where nothing is stored without one |
 | Sign-ins kept by the CLIs the app runs: Claude and Codex accounts (`.credentials.json`, `auth.json`), Google Cloud (gcloud, `gcloud-signin/<id>`), and the per-profile Azure CLI and AWS CLI folders | Under userData, in each CLI's own format. Flightdeck does **not** encrypt them; whether a CLI does is up to that CLI |
 | Client data: tickets, workspaces, audit logs, evidence, tenant state | The data folder (`Documents\Microsoft Dev Console`, usually OneDrive-synced, `src/data-root.js`) |
 | Tenant configuration itself | The tenants. The agent can change it through gated write tools |
@@ -160,6 +160,12 @@ guarded, not isolated (D: The operator's own cloud stores are guarded).
   stored unprotected and nothing stored is deleted (D: "Encryption
   unavailable" never deletes a stored secret).
 - Crash dumps stay on the machine (`uploadToServer: false`).
+- macOS and Linux builds (not yet published; D: macOS and Linux builds): on
+  Linux, safeStorage's fallback when there is no secret service
+  ("basic_text", a key built into Chromium) counts as no encryption, so no
+  secret is stored (`src/secret-box.js` STRONG_LINUX). Voice input is off
+  (its pinned engine is a Windows build). The workspace command tool runs
+  only in an installed PowerShell 7, since the gate reads PowerShell.
 
 Not defended: see "Out of scope" above. Also, the asar integrity check does
 not cover `app.asar.unpacked`, where the agent and MCP SDKs load from, and
@@ -228,6 +234,11 @@ item in the backlog.
   and blocks no merge by itself (the plan has no required checks). Only the
   operator's local hooks stop one before it leaves the machine.
 - Auto-run shells: no card, best-effort path fence, outbound channel.
+- The file fence does not judge what a walk (Glob, Grep, a wildcard) meets past a
+  link inside the workspace. It relies on the walking tools not following links,
+  which held when checked on 2026-12-22 (Claude CLI Glob and Grep with a Windows
+  junction; the app's own workspace tools by unit test). Re-checked after each Agent
+  SDK update (docs/SIGNED-IN-CHECKLIST.md section 2).
 - `app.asar.unpacked` has no integrity check; the renderer still uses
   `file://`.
 - The installer and updates are unsigned, by decision; the owner's GitHub
@@ -237,6 +248,40 @@ item in the backlog.
   sub-agents off for workers and restricted runs).
 - log_query's reach-out check is a denylist, not a parser.
 - Passkeys are off as a nuisance filter, not a security boundary.
+- macOS and Linux builds (built in the Release workflow, not published): the
+  file fence and command gates were reviewed for POSIX paths and for bash
+  and zsh (links, identity, case, /net; wrappers, eval, find -exec, pwsh's
+  missing Unix aliases), but only in tests, not on a real Mac or Linux desktop. On Linux with no secret service, the portal cookies
+  fall back to Chromium's built-in key even though the app's own secrets are
+  refused. The macOS build is unsigned and not notarized, so Gatekeeper warns
+  and it cannot update itself; the Linux AppImage may need an AppArmor rule to
+  keep Chromium's sandbox on Ubuntu 24.04 and later. None has run on a real
+  Mac or Linux desktop yet (the backlog).
+- The Terraform and AWS CLI refusals for shell commands read the text with
+  patterns, not a shell parser, and are best effort by decision: a program
+  name in a variable, a backslash escape, a `${VAR:-default}`, an alias, a
+  function or a script file still hides it. In Approve mode every shell
+  command raises a card, and `terraform_run` is the supported way to run
+  Terraform (`src/assistant.js` shellInvokesTerraform).
+- The Section 9.6 guard's reading of shell commands (`src/service-guard.js`)
+  is also best effort by decision. It is a hand-written reader of a large
+  grammar: it follows wrappers, eval, `sh -c`, wsl, case items, here-documents,
+  quoted and backtick substitutions, `${ }` expansions, ANSI-C strings, text
+  printed into a pipe that may run it and `git -c` values, and refuses as
+  "unchecked" what it sees it cannot follow, but each review round has found
+  more spellings, so assume some remain. As a backstop, a guarded command
+  written out anywhere in the text (a here-document, a quoted argument, a
+  commit message) is refused as "unchecked" even where the reader found no
+  way it runs, so a spelling the reader misses is still caught while the
+  command is written out in full. To stay fast it reads at most 1,000
+  distinct starts of 600 characters; a command naming more is refused as
+  "unchecked" while a client is restricted. A command built at run time (in a
+  variable, an alias, a function, a script file or a download) is not seen
+  at all. It refuses only while a client is restricted, and in Approve mode
+  every shell command still raises a card the operator reads. graph_write and
+  azure_write are read from their method, path and body, not from shell
+  text; ps_run and workspace_run scripts go through the same kind of
+  hand-written reader, for PowerShell.
 - Live checks outstanding: AWS and Google Cloud sign-in and reads have not
   met a real account, and the portal frame and pointer tools have not met a
   real portal (the backlog).

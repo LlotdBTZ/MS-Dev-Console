@@ -386,10 +386,23 @@ test('the Release workflow publishes only when asked, from main, with the only w
   assert.deepEqual([...on[1].matchAll(/^ {2}(\w+):/gm)].map((m) => m[1]), ['workflow_dispatch'], 'release.yml must have no other trigger');
   assert.match(yml, /^permissions:\n {2}contents: read\n/m, 'the workflow default token must be read-only');
   const publish = yml.slice(yml.indexOf('\n  publish:\n'));
-  const build = yml.slice(yml.indexOf('\n  build:\n'), yml.indexOf('\n  publish:\n'));
+  const build = yml.slice(yml.indexOf('\n  build:\n'), yml.indexOf('\n  desktop:\n'));
   assert.ok(build.length > 0 && publish.length > 0, 'release.yml must have a build job and a publish job');
   assert.doesNotMatch(build, /permissions:|contents: write/, 'the build job must keep the read-only token');
-  assert.match(publish, /\n {4}needs: build\n/, 'publish must wait for build');
+  assert.match(publish, /\n {4}needs: build\n/, 'publish must wait for build, and only for build');
+  // Until the macOS and Linux builds are ready to publish (the backlog), publish reads
+  // only the Windows artifact, and the desktop artifacts are named so no
+  // release* pattern could pick them up.
+  assert.match(publish, /\n {10}name: release\n/, 'publish must download only the Windows release artifact');
+  assert.doesNotMatch(publish, /pattern:|merge-multiple|release-\*|installer-/, 'publish must not take the macOS or Linux files');
+  // The macOS and Linux jobs sit between build and publish: after the gates, read-only, no token, no publishing.
+  const desktop = yml.slice(yml.indexOf('\n  desktop:\n'), yml.indexOf('\n  publish:\n'));
+  assert.ok(desktop.length > 0, 'release.yml must have a desktop job');
+  assert.match(desktop, /\n {4}needs: build\n/, 'desktop must wait for the build job and its gates');
+  assert.match(desktop, /\n {4}if: github\.ref == 'refs\/heads\/main'\n/, 'desktop must run on main only');
+  assert.match(desktop, /persist-credentials: false/, 'desktop checkout must keep no credentials');
+  assert.doesNotMatch(desktop, /permissions:|contents: write|GH_TOKEN|secrets\.|gh release/, 'desktop must hold no token and publish nothing');
+  assert.match(desktop, /\n {10}name: installer-\$\{\{ matrix\.platform \}\}\n/, 'desktop artifacts must not be named release*');
   assert.match(publish, /\n {4}if: inputs\.publish && github\.ref == 'refs\/heads\/main'\n/, 'publish must run only when ticked, on main');
   assert.match(publish, /\n {4}permissions:\n {6}contents: write\n/, 'publish holds the write token');
   assert.match(build, /\n {4}if: github\.ref == 'refs\/heads\/main'\n/, 'build must run on main only');
@@ -414,6 +427,16 @@ test('a PR runs the smoke test, and the secret scan can be skipped by no path', 
   const pr = read('.github/workflows/pr-check.yml');
   assert.match(pr, /^ {8}run: npm run smoke$/m, 'pr-check.yml must run the smoke test');
   assert.match(pr, /^permissions:\n {2}contents: read\n\n/m, 'pr-check.yml must keep a read-only token');
+  // The Linux smoke job: the app on a virtual display, sandbox on (SUID helper).
+  const portable = read('.github/workflows/portable-check.yml');
+  assert.match(portable, /^ {8}run: xvfb-run -a .*npm run smoke$/m, 'portable-check.yml must run the smoke test on Linux');
+  assert.match(portable, /chmod 4755 node_modules\/electron\/dist\/chrome-sandbox/, 'the Linux smoke test must keep the sandbox on');
+  assert.doesNotMatch(portable, /--no-sandbox/, 'the Linux smoke test must not turn the sandbox off');
+  // The runner has no keyring; the smoke test relaxes its vault checks only
+  // when told so, never by itself.
+  assert.match(portable, /^ {10}SMOKE_EXPECT_VAULT: '0'$/m, 'the Linux smoke job must say it has no keyring');
+  // The built .deb, installed and started (tests/smoke/deb.smoke.js).
+  assert.match(portable, /^ {8}run: xvfb-run -a .*npm run smoke:deb$/m, 'portable-check.yml must smoke-test the installed .deb');
   const scan = read('.github/workflows/secret-scan.yml');
   const on = /^on:\n([\s\S]*?)^\S/m.exec(scan);
   assert.ok(on && /^ {2}pull_request:/m.test(on[1]) && /^ {2}push:/m.test(on[1]), 'secret-scan.yml must run on pull requests and pushes');

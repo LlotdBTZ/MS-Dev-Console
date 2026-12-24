@@ -43,8 +43,11 @@ const http = require('http');
 const net = require('net');
 const os = require('os');
 const path = require('path');
+const { voiceSupported } = require('./platform');
 
 const ENGINE_EXE = 'whisper-server.exe';
+// What voice input says on an OS with no pinned engine files (src/platform.js).
+const UNSUPPORTED_OS = 'Voice input is not available on this operating system yet.';
 
 // From whisper.cpp release b5130, whisper-bin-x64.zip. The PE import tables of
 // whisper-server.exe and these DLLs name no other file from the zip: SDL2,
@@ -660,7 +663,10 @@ class VoiceEngine {
   // execFile (netstat and tasklist), killPid, freePort. pins replaces PINS, also
   // for tests only, so a folder of stand-in files can pass the file check.
   // main.js passes neither.
-  constructor({ dir, stateFile, log, onChange, idleMs, system, pins } = {}) {
+  constructor({ dir, stateFile, log, onChange, idleMs, system, pins, platform } = {}) {
+    // The OS, for tests only: there are no pinned engine files for macOS or Linux
+    // yet (src/platform.js voiceSupported), so voice reports that and starts nothing.
+    this._platform = typeof platform === 'string' ? platform : process.platform;
     const sys = system && typeof system === 'object' ? system : {};
     this._pins = pins && typeof pins === 'object' ? pins : PINS;
     this._spawn = typeof sys.spawn === 'function' ? sys.spawn : spawn;
@@ -718,6 +724,9 @@ class VoiceEngine {
   // push-to-talk press does not hash the files again, but turning voice off
   // and on checks them afresh.
   verify() {
+    if (!this._verify && !voiceSupported(this._platform)) {
+      this._verify = Promise.resolve({ ok: false, error: UNSUPPORTED_OS });
+    }
     if (!this._verify) {
       this._verify = verifyEngineDir(this.dir, this._pins).then(
         (n) => {
@@ -1177,6 +1186,9 @@ class VoiceEngine {
       }
       return { reaped, pid };
     };
+    // No engine ever ran on an OS without one, and tasklist does not exist
+    // there: the record is dropped, never acted on.
+    if (!voiceSupported(this._platform)) return Promise.resolve(finish(false));
     if (!Number.isInteger(pid) || pid <= 0 || ours()) return Promise.resolve(finish(false));
     const tasklist = path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'tasklist.exe');
     return new Promise((resolve) => {

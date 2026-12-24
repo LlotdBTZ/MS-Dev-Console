@@ -51,24 +51,50 @@ const CALL_TIMEOUT_MS = 60 * 1000;
 // A gcloud access token lives an hour; it is reused for less than that.
 const TOKEN_REUSE_MS = 45 * 60 * 1000;
 
-// The Cloud SDK, as { file, args, root }: its bundled Python running
-// lib\gcloud.py. Looked for on PATH (the bin folder holding gcloud.cmd) and
-// in the installer's two default places. null when there is none, or when it
-// has no bundled Python (an install that relies on a system Python is not
-// run, rather than guessing which Python that is).
-function locate(env, exists) {
+// The Cloud SDK, as { file, args, root }.
+//
+// Windows: its bundled Python running lib\gcloud.py. Looked for on PATH (the
+// bin folder holding gcloud.cmd) and in the installer's two default places.
+// null when there is none, or when it has no bundled Python (an install that
+// relies on a system Python is not run, rather than guessing which Python
+// that is).
+//
+// macOS and Linux: the gcloud script itself. The reason Windows avoids it does
+// not apply: there it is a .cmd that only cmd.exe can run, while here it is an
+// ordinary executable started with an argument list and no shell, and it picks
+// its own Python as it does in any terminal. Looked for on PATH (absolute
+// entries only) and in the places the official archive, Homebrew, the distro
+// packages and snap put it, because an app started from the Dock or a launcher
+// has a PATH without most of them.
+const POSIX_GCLOUD_BINS = Object.freeze([
+  '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/snap/bin',
+  '/opt/homebrew/share/google-cloud-sdk/bin', '/usr/local/share/google-cloud-sdk/bin',
+  '/usr/lib/google-cloud-sdk/bin', '/opt/google-cloud-sdk/bin',
+]);
+function locate(env, exists, platform = process.platform) {
   const e = env || {};
-  const bins = [];
-  for (const dir of String(e.Path || e.PATH || e.path || '').split(path.delimiter).filter(Boolean)) {
-    if (exists(path.join(dir, 'gcloud.cmd'))) bins.push(dir);
+  if (platform !== 'win32') {
+    const p = path.posix;
+    const dirs = String(e.PATH || '').split(':').filter((d) => p.isAbsolute(d));
+    if (e.HOME && p.isAbsolute(e.HOME)) dirs.push(p.join(e.HOME, 'google-cloud-sdk', 'bin'));
+    for (const dir of [...dirs, ...POSIX_GCLOUD_BINS]) {
+      const file = p.join(dir, 'gcloud');
+      if (exists(file)) return { file, args: [], root: p.resolve(dir, '..') };
+    }
+    return null;
   }
-  if (e.LOCALAPPDATA) bins.push(path.join(e.LOCALAPPDATA, 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'));
-  if (e['ProgramFiles(x86)']) bins.push(path.join(e['ProgramFiles(x86)'], 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'));
-  if (e.ProgramFiles) bins.push(path.join(e.ProgramFiles, 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'));
+  const w = path.win32;
+  const bins = [];
+  for (const dir of String(e.Path || e.PATH || e.path || '').split(';').filter(Boolean)) {
+    if (exists(w.join(dir, 'gcloud.cmd'))) bins.push(dir);
+  }
+  if (e.LOCALAPPDATA) bins.push(w.join(e.LOCALAPPDATA, 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'));
+  if (e['ProgramFiles(x86)']) bins.push(w.join(e['ProgramFiles(x86)'], 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'));
+  if (e.ProgramFiles) bins.push(w.join(e.ProgramFiles, 'Google', 'Cloud SDK', 'google-cloud-sdk', 'bin'));
   for (const bin of bins) {
-    const root = path.resolve(bin, '..');
-    const python = path.join(root, 'platform', 'bundledpython', 'python.exe');
-    const script = path.join(root, 'lib', 'gcloud.py');
+    const root = w.resolve(bin, '..');
+    const python = w.join(root, 'platform', 'bundledpython', 'python.exe');
+    const script = w.join(root, 'lib', 'gcloud.py');
     if (exists(python) && exists(script)) return { file: python, args: [script], root };
   }
   return null;
@@ -86,13 +112,48 @@ function signinDir(userDataDir, profileId) {
 // call but the login itself, which must wait for the code on stdin: with
 // prompts disabled gcloud may refuse to ask for it at all (unverified, see
 // the backlog).
-function envFor(baseEnv, dir, { prompts = false } = {}) {
-  const env = cloudCliEnv.isolate({ ...(baseEnv || {}) }, null, require('os').tmpdir());
+//
+// On macOS and Linux gcloud is a script that has to find a Python, and an app
+// started from the Dock or a launcher has a PATH without Homebrew's folders.
+// So, given the located command, the folder gcloud was found in and Homebrew's
+// two bin folders go at the front of PATH, and the operator's CLOUDSDK_PYTHON
+// is kept when it is an absolute path: it names a program, not a credential or
+// an account, unlike the CLOUDSDK_* variables isolate removes. Windows runs the
+// SDK's bundled Python (locate), so nothing changes there.
+const POSIX_PYTHON_BINS = Object.freeze(['/opt/homebrew/bin', '/usr/local/bin']);
+function envFor(baseEnv, dir, { prompts = false, command = null, platform = process.platform } = {}) {
+  const base = baseEnv || {};
+  const env = cloudCliEnv.isolate({ ...base }, null, require('os').tmpdir());
   env.CLOUDSDK_CONFIG = dir;
   if (prompts) delete env.CLOUDSDK_CORE_DISABLE_PROMPTS;
   else env.CLOUDSDK_CORE_DISABLE_PROMPTS = '1';
   delete env.GOOGLE_APPLICATION_CREDENTIALS;
+  if (platform !== 'win32') {
+    const p = path.posix;
+    if (typeof base.CLOUDSDK_PYTHON === 'string' && p.isAbsolute(base.CLOUDSDK_PYTHON)) env.CLOUDSDK_PYTHON = base.CLOUDSDK_PYTHON;
+    const front = [];
+    if (command && typeof command.file === 'string' && p.isAbsolute(command.file)) front.push(p.dirname(command.file));
+    front.push(...POSIX_PYTHON_BINS);
+    const rest = String(env.PATH || '').split(':').filter(Boolean);
+    env.PATH = [...new Set([...front, ...rest])].join(':');
+  }
   return env;
+}
+
+// macOS and Linux: whether file is a program that can be run, a regular file
+// with the execute bit, for locate's exists. A folder named gcloud, or a copy
+// without the execute bit, must not stop the search before a working one.
+// fsMod is passed in so a test needs no real files.
+function executableCheck(fsMod) {
+  return (file) => {
+    try {
+      if (!fsMod.statSync(file).isFile()) return false;
+      fsMod.accessSync(file, fsMod.constants.X_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  };
 }
 
 // A failure the page words: settings, not-installed, busy, cancelled, timeout,
@@ -167,7 +228,7 @@ class GcloudSignIn {
     const cmd = this.command();
     if (!cmd) return Promise.reject(gcError('not-installed', 'notInstalled'));
     const dir = signinDir(this.userDataDir, profile.id);
-    return this.run(cmd.file, [...cmd.args, ...args], { env: envFor(this.baseEnv, dir), timeout });
+    return this.run(cmd.file, [...cmd.args, ...args], { env: envFor(this.baseEnv, dir, { command: cmd }), timeout });
   }
 
   // What the profile menu shows: 'signing-in', 'signing-out', 'signed-in'
@@ -215,7 +276,7 @@ class GcloudSignIn {
     if (this.inFlight.has(profile.id)) throw gcError('busy');
     this._bump(profile.id);
     const dir = signinDir(this.userDataDir, profile.id);
-    const child = this.spawn(cmd.file, [...cmd.args, 'auth', 'login', '--no-launch-browser', '--brief'], { env: envFor(this.baseEnv, dir, { prompts: true }) });
+    const child = this.spawn(cmd.file, [...cmd.args, 'auth', 'login', '--no-launch-browser', '--brief'], { env: envFor(this.baseEnv, dir, { prompts: true, command: cmd }) });
     let page = null;
     let timer = null;
     try {
@@ -319,4 +380,4 @@ class GcloudSignIn {
   }
 }
 
-module.exports = { GcloudSignIn, codeFromRedirect, locate, signinDir, envFor, activeAccount, PROJECT, SIGNIN_LINK, AUTHCODE_HOST, CODE, MESSAGES };
+module.exports = { GcloudSignIn, codeFromRedirect, locate, executableCheck, signinDir, envFor, activeAccount, PROJECT, SIGNIN_LINK, AUTHCODE_HOST, CODE, MESSAGES };

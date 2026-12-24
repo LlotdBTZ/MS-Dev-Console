@@ -63,6 +63,8 @@ if (!app.isPackaged) {
 app.setPath('crashDumps', path.join(app.getPath('userData'), 'Crashpad'));
 try { crashReporter.start({ uploadToServer: false }); } catch { /* diagnosis only; never block a launch */ }
 const { unpackedPath, cmdConsoleLine } = require('./paths');
+const { whichCommand, autoUpdateSupported, macMenuTemplate } = require('./platform');
+const { consoleLaunch } = require('./terminal-launch');
 const { CLOUDS, CATEGORY_ORDER, isGovCloud, portalsForCloud, findPortal, mediaHosts, trustedHosts, otherCloudOf, applyLocalPortals, builtinIds } = require('./portals');
 const { portalForPopup, isPlainLink } = require('./popup-routing');
 const { isOtherProviderCloud } = require('./clouds');
@@ -402,7 +404,9 @@ let gcloud = null; // Google Cloud sign-in through gcloud, per Google Cloud prof
 // so an SDK installed while the app runs is found.
 let gcloudCommand;
 function gcloudLocate(again = false) {
-  if (again || gcloudCommand === undefined) gcloudCommand = gcloudSignin.locate(process.env, fs.existsSync);
+  // Off Windows a match must be a runnable file (a folder or a copy without the
+  // execute bit is passed over); on Windows the .cmd and python.exe only need to exist.
+  if (again || gcloudCommand === undefined) gcloudCommand = gcloudSignin.locate(process.env, process.platform === 'win32' ? fs.existsSync : gcloudSignin.executableCheck(fs));
   return gcloudCommand;
 }
 // This copy's folder under Documents for playbooks, tickets and workspaces
@@ -473,7 +477,7 @@ const profileTerminals = terminals.createTerminals({
   liveProfile: (id) => profileById(id),
   // Asked off the main thread: a PATH folder on a slow or gone drive must not
   // stall the window while the + menu is open.
-  detect: () => terminals.detectShells({
+  detect: () => (process.platform === 'win32' ? terminals.detectShells : terminals.detectShellsPosix)({
     env: process.env,
     exists: (file) => fs.promises.access(file).then(() => true, () => false),
     run: (file, args) => new Promise((resolve, reject) => {
@@ -839,6 +843,24 @@ function claudeState(profile) {
     })),
   };
 }
+// macOS and Linux: a sign-in needs a person at a terminal, so it is started in
+// one (src/terminal-launch.js picks it and builds the command). Windows has its
+// own cmd.exe path above in each caller. extraEnv is only what the program needs
+// beyond the usual environment, set in the command itself because a terminal
+// emulator does not pass its parent's environment on.
+function openSignInConsole(label, title, exe, args, extraEnv) {
+  const has = (name) => {
+    try { execFileSync(whichCommand(), [name], { stdio: 'ignore', timeout: 5000 }); return true; } catch { return false; }
+  };
+  const plan = consoleLaunch({ title, file: exe, args, env: extraEnv, has });
+  if (!plan) {
+    diag(label + ' sign-in: no terminal program was found to open it in');
+    return;
+  }
+  spawn(plan.file, plan.args, { detached: true, stdio: 'ignore' })
+    .on('error', (e) => diag(label + ' sign-in spawn failed:', e.message))
+    .unref();
+}
 function signInClaude(id) {
   const dir = claudeAccountDir(id);
   // Only the default or a listed account names a folder, so any other id is
@@ -880,7 +902,7 @@ function signInClaude(id) {
           .unref();
       }
     } else {
-      spawn(exe, [], { env, detached: true, stdio: 'ignore' }).unref();
+      openSignInConsole('claude', 'Microsoft Dev Console - Claude sign in', exe, [], { DISABLE_AUTOUPDATER: '1', CLAUDE_CONFIG_DIR: dir });
     }
   } catch (e) {
     diag('claude sign-in spawn failed:', e.message);
@@ -1081,7 +1103,7 @@ function signInCodex(id) {
           .unref();
       }
     } else {
-      spawn(exe, ['login'], { env, detached: true, stdio: 'ignore' }).unref();
+      openSignInConsole('codex', 'Microsoft Dev Console - Codex sign in', exe, ['login'], { CODEX_HOME: dir });
     }
   } catch (e) {
     diag('codex sign-in spawn failed:', e.message);
@@ -1864,6 +1886,9 @@ const UPDATE_INTERVAL_MS = 60 * 60 * 1000;
 // reads "Update check failed" every hour.
 function hasUpdateFeed() {
   if (!app.isPackaged) return false;
+  // Only where an update can install itself (src/platform.js): an unsigned Mac
+  // build or a .deb would download one and fail to apply it.
+  if (!autoUpdateSupported()) return false;
   try { return fs.existsSync(path.join(process.resourcesPath, 'app-update.yml')); } catch { return false; }
 }
 
@@ -7316,6 +7341,10 @@ function createWindow() {
     icon: path.join(__dirname, '..', 'build', 'icon.png'),
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#0b0c0e', symbolColor: '#e6e6e6', height: BAR_H },
+    // macOS draws its three window buttons at the LEFT of the bar, not the
+    // right. Centred in the bar here; the bar starts after them through
+    // env(titlebar-area-x) in style.css, which is 0 on Windows and Linux.
+    ...(process.platform === 'darwin' ? { trafficLightPosition: { x: 14, y: Math.round((BAR_H - 16) / 2) } } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -7466,7 +7495,11 @@ app.on('web-contents-created', (_e, wc) => {
   });
 });
 
-Menu.setApplicationMenu(null);
+// No menu on Windows and Linux, as always. macOS needs one: without an Edit
+// menu, Cmd+C, Cmd+V and Cmd+A do nothing in a text field, and Cmd+Q does not
+// quit. The template has no View menu, so no reload or DevTools item
+// (src/platform.js macMenuTemplate).
+Menu.setApplicationMenu(process.platform === 'darwin' ? Menu.buildFromTemplate(macMenuTemplate()) : null);
 
 // The Claude Code binary the Agent SDK ships with, not the first `claude` on
 // PATH. The SDK and its CLI are released as a pair, and the API refuses a new

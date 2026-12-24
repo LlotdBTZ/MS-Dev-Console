@@ -21,6 +21,9 @@ upstream's tests, release scripts and build tooling were not recoverable.
   profile menu run status, the AWS and Google Cloud clouds, console errors). Run it after changing
   `main.js`, either preload (`preload.js`, `no-passkeys-preload.js`) or the renderer;
   the PR check runs it too (see Version control). Never point it at real data.
+- `npm run smoke:deb` - Linux only: checks an installed .deb from outside (renderers sandboxed,
+  refused debugging port, window, no fault). The Portable check builds, installs and runs it
+  on every PR; locally it needs the .deb installed with apt.
 - `npm run smoke:signed-in` - drives an already running, signed-in copy (started with
   `--remote-debugging-port=9223`) through real agent turns: a reply, a read with no card,
   a declined approval card, the popout. Needs `SMOKE_TEST_TENANT=1` and a TEST tenant in
@@ -32,17 +35,25 @@ upstream's tests, release scripts and build tooling were not recoverable.
   chose, sets Claude and Approve mode, tests, records, restores the settings and quits.
   The operator chooses the tenant once, at a terminal (`-- --choose`); never choose it for
   them or write the choice file. `-- --try` tests any commit and records nothing.
+  `-- --check` only checks the TEST tenant's Microsoft and Claude sign-ins and quits; run it
+  FIRST in every release, before raising the version. A missing sign-in (often the app's
+  own Microsoft connection, not a portal sign-in) makes it open the sign-in window and wait
+  for the operator to finish it; never sign in for them.
 - `npm run pack` / `npm run dist` - unpacked build / NSIS installer in `dist\` (never publish).
+- `npm run dist:mac` / `npm run dist:linux` - macOS (dmg, zip) and Linux (AppImage, deb)
+  installers; each runs only on its own OS, so the Release workflow's `desktop` job builds
+  them. Not signed, not published yet (the backlog, macOS and Linux builds).
 - Releases are built by the Release workflow (`.github/workflows/release.yml`), started by
   hand on main: `gh workflow run release.yml --ref main` checks and builds only (safe to
   run any time), `-f publish=true` also publishes the `package.json` version on this
   public repo, which installed copies update from (with no token: src/release-feed.js).
   The release scripts, the feed and `build.publish` in package.json must all name this
   repo; a unit test checks it, so a refresh from the private fork that brings its repo
-  name back fails `npm test`. Order: raise the version and add its
+  name back fails `npm test`. Order: `npm run smoke:release -- --check` (sign-ins ready;
+  the operator finishes any window it opens), raise the version and add its
   CHANGELOG section (merged to main), `npm run smoke:release` on that main commit (Claude
-  may run it when the operator asks for a release and has chosen the TEST tenant; an
-  expired sign-in is theirs to renew), then the check-and-build run, then publish. Publishing refuses without a
+  may run it when the operator asks for a release and has chosen the TEST tenant; it
+  opens any sign-in that lapsed and waits for the operator), then the check-and-build run, then publish. Publishing refuses without a
   `smoke:signed-in` pass on the exact commit, with no override. It is outward-facing,
   so ask before it. `npm run release` (scripts/release.js, same gates) is the
   fallback when GitHub Actions is unavailable.

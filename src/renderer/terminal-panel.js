@@ -521,7 +521,7 @@ async function termOpenMenu() {
     });
     menu.appendChild(b);
   }
-  if (shells.length && !shells.some((s) => s.kind === 'bash')) termMenuNote('Bash needs Git for Windows or a WSL distribution.');
+  if (shells.length && !shells.some((s) => s.kind === 'bash')) termMenuNote(/^Win/i.test(navigator.platform) ? 'Bash needs Git for Windows or a WSL distribution.' : 'No zsh or bash shell was found.');
 }
 
 async function termStart(kind) {

@@ -3,6 +3,11 @@
 //   npm run smoke:release                test the release commit and record it
 //   npm run smoke:release -- --choose    pick (or change) the TEST tenant
 //   npm run smoke:release -- --try       test any commit, record nothing
+//   npm run smoke:release -- --check     only check the sign-ins (and fix them)
+//
+// Run --check at the start of a release, before the version is raised: it
+// starts the dev copy, opens the TEST tenant and checks its Microsoft and
+// Claude sign-ins, offering to fix them, then quits without testing.
 //
 // It does what docs/SIGNED-IN-CHECKLIST.md section 1 asks of the operator:
 // starts the dev copy from this checkout with a DevTools port, opens the TEST
@@ -19,7 +24,14 @@
 // profile's id, its tenant and tenant id, and the domain of its signed-in
 // account; if any of those later differ the choice no longer stands and it stops.
 //
-// It signs in to nothing. An expired sign-in stops it with the one to renew.
+// A missing sign-in is not a stop. The Microsoft one the test needs is the
+// app's own connection for the profile (profile menu > Switch Microsoft
+// account), not a sign-in on a portal page, and it lapses between releases
+// when nothing uses the TEST profile; so it opens that window itself and
+// carries on once the operator has finished it. Likewise the Claude account's
+// sign-in. The operator does the signing in; this only opens the window and
+// waits. The account is then held to the choice as before: one from another
+// tenant or organization stops it.
 'use strict';
 const { execFileSync, spawn } = require('child_process');
 const fs = require('fs');
@@ -85,7 +97,30 @@ function claudeReady(dataDir, store, profile) {
   return !!dir && fs.existsSync(path.join(dir, '.credentials.json'));
 }
 
-module.exports = { candidates, choiceOf, choiceProblem, staleDeps, restorePatch, claudeReady };
+// What the TEST profile still needs before the test can run: the app's
+// Microsoft connection (signInStatus), and the Claude account it uses
+// (claudeState). Each with what fixes it, named exactly, since "sign in" alone
+// sent the operator to a portal page, which does not count.
+//
+// Only a clear "not connected" is something a sign-in window fixes. An error
+// reading the status (Microsoft answering 5xx, a refused read, the network)
+// with the connection still held is not: a switch would end the connection's
+// work and, if the window were closed, leave it signed out. So that is a stop
+// (what: 'error'), with the app's own words.
+function signInGaps(ms, claude) {
+  const gaps = [];
+  const fix = 'profile menu > Switch Microsoft account, then finish the Microsoft window (a sign-in on a portal page does not count)';
+  if (!ms || !ms.ok) gaps.push({ what: 'error', error: (ms && ms.error) || 'the app did not answer', fix });
+  else if (!ms.connected) gaps.push({ what: 'microsoft', fix });
+  else if (ms.error) gaps.push({ what: 'error', error: ms.error, fix });
+  const accounts = (claude && claude.accounts) || [];
+  const account = accounts.find((a) => a.id === (claude && claude.active));
+  if (!account) gaps.push({ what: 'claude', fix: 'the assistant panel > Claude account: pick one and sign in' });
+  else if (!account.signedIn) gaps.push({ what: 'claude', id: account.id, fix: 'the assistant panel > Claude account ' + (accounts.indexOf(account) + 1) + ' of ' + accounts.length + ' > Sign in' });
+  return gaps;
+}
+
+module.exports = { candidates, choiceOf, choiceProblem, staleDeps, restorePatch, claudeReady, signInGaps };
 
 if (require.main === module) main().catch((err) => { console.error('smoke:release: ' + ((err && err.message) || err)); process.exit(1); });
 
@@ -94,6 +129,9 @@ async function main() {
   const { sleep, targets, findPage, attach, isMain } = require('../tests/smoke/cdp');
   const gate = require('./signed-in-gate');
   const TRY = process.argv.includes('--try');
+  // Checks and fixes the sign-ins only: records nothing, so it runs on any
+  // commit and with changes in the tree.
+  const CHECK = process.argv.includes('--check');
   const PORT = Number(process.env.SMOKE_PORT) || 9223;
   const say = (what) => console.log('smoke:release: ' + what);
   const git = (...args) => execFileSync('git', args, { cwd: REPO_DIR, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
@@ -122,7 +160,7 @@ async function main() {
 
   // Before minutes of testing: a result for anything but main's head would not
   // open the release gate.
-  if (!TRY) {
+  if (!TRY && !CHECK) {
     git('fetch', '--quiet', 'origin', 'main');
     if (git('status', '--porcelain')) throw new Error('the working tree has changes. Commit or stash them, or use --try to test without recording.');
     if (git('rev-parse', 'HEAD') !== git('rev-parse', 'origin/main')) throw new Error('this checkout is not at origin/main, which is what a release is built from. Run: git checkout main, git pull. Or use --try to test without recording.');
@@ -185,16 +223,69 @@ async function main() {
     // Asking makes the app read which account the sign-in belongs to now. Only a
     // confirmed answer counts: with an expired connection the agent could get a
     // token through the portal session instead, and that may be another account.
-    const ms = await ask(`window.cockpit.signInStatus(${id})`);
+    const msNow = () => ask(`window.cockpit.signInStatus(${id})`);
+    const claudeNow = () => ask(`window.cockpit.claudeState(${id})`);
+    // Polls a page expression until it is truthy, for up to five minutes, the
+    // time a Microsoft or Claude window can reasonably take.
+    const waitFor = async (expression, ok = (v) => !!v) => {
+      for (const end = Date.now() + 300000; Date.now() < end; await sleep(2000)) { const v = await ask(expression); if (ok(v)) return v; }
+      return null;
+    };
+    let ms = await msNow();
+    let claude = await claudeNow();
+    let switched = false;
+    for (const gap of signInGaps(ms, claude)) {
+      if (gap.what === 'error') {
+        throw new Error('could not read ' + name + '\'s Microsoft sign-in: ' + gap.error + ' Nothing was changed. Run this again; if it keeps happening: ' + gap.fix + '.');
+      }
+      if (gap.what === 'microsoft') {
+        // The same action as the profile menu's Switch Microsoft account. It
+        // resolves when the window is done; read from the page, not awaited
+        // over DevTools, as it can take minutes.
+        say(name + ' has no Microsoft connection in the app. Opening its Microsoft sign-in window now. Sign in there with the TEST tenant\'s own account: whichever account you pick becomes this profile\'s sign-in, and one from another tenant or organization stops the test (switch back the same way). Waiting up to 5 minutes.');
+        await ask(`(window.__smokeSwitch = null, window.cockpit.signInSwitch(${id}).then((r) => { window.__smokeSwitch = r || { ok: false }; }, (e) => { window.__smokeSwitch = { ok: false, error: String((e && e.message) || e) }; }), true)`);
+        const r = await waitFor('window.__smokeSwitch');
+        if (!r || !r.ok) throw new Error('the Microsoft sign-in did not finish' + (r && r.error ? ': ' + r.error : ' within 5 minutes') + '. Run this again to retry, or by hand: ' + gap.fix + '.');
+        ms = await msNow();
+        if (signInGaps(ms, claude).some((g) => g.what !== 'claude')) throw new Error('the Microsoft window closed, but ' + name + ' still has no connection. By hand: ' + gap.fix + '.');
+        switched = true;
+        say('Microsoft connection made.');
+      } else if (gap.id) {
+        say(name + '\'s Claude account is signed out. Opening its Claude sign-in now: finish it in the browser or window that opens. Waiting up to 5 minutes.');
+        await ask(`(window.cockpit.claudeSignin(${JSON.stringify(gap.id)}), true)`);
+        const ready = await waitFor(`window.cockpit.claudeState(${id})`, (st) => !signInGaps(ms, st).some((g) => g.what === 'claude'));
+        if (!ready) throw new Error('the Claude sign-in did not finish within 5 minutes. Run this again to retry, or by hand: ' + gap.fix + '.');
+        claude = ready;
+        say('Claude signed in.');
+      } else {
+        throw new Error(name + ' has no Claude account to test with. By hand: ' + gap.fix + '. If that is the wrong profile: npm run smoke:release -- --choose');
+      }
+    }
     const shown = ((await ask('window.cockpit.getState()')).profiles || []).find((p) => p.id === choice.profileId);
-    const claude = await ask(`window.cockpit.claudeState(${id})`);
-    const account = claude.accounts.find((a) => a.id === claude.active);
-    const missing = [];
-    if (!ms.ok || ms.error || !ms.connected) missing.push('Microsoft');
-    if (!account || !account.signedIn) missing.push('Claude (account ' + (claude.accounts.indexOf(account) + 1) + ' of ' + claude.accounts.length + ' in its list)');
-    if (missing.length) throw new Error(name + ' is not signed in to ' + missing.join(' or ') + '. Run npm start, open ' + name + ', sign in there, close the app and run this again. If that is the wrong profile: npm run smoke:release -- --choose');
-    const problem = ms.crossTenant && ms.crossTenant.reason === 'tenant-changed' ? 'the chosen profile\'s sign-in has moved to a different tenant' : choiceProblem(choice, shown && { ...shown, cloud: choice.cloud, graphTenantId: recordedTenant });
+    // A switch just now recorded the account it landed on: its tenant id is
+    // read back from the store (saved within a second of the change), not
+    // taken from the one read before the app started, so a switch into
+    // another tenant is caught here even if the app's own move check missed it.
+    let tenantNow = recordedTenant;
+    if (switched) {
+      await sleep(1500);
+      const saved = candidates(readJson(path.join(dataDir, 'flightdeck-store.json'))).find((p) => p.id === choice.profileId);
+      tenantNow = saved ? saved.graphTenantId : '';
+      if (!saved || String(tenantNow || '') !== choice.tenantId || upnDomain(saved.graphUpn) !== choice.domain) {
+        throw new Error('the account just signed in to ' + name + ' is not the TEST tenant\'s (another tenant or organization). It is now this profile\'s sign-in: switch it back with ' + signInGaps({ ok: true, connected: false }, claude)[0].fix + '. If that account is right, pick the tenant again: npm run smoke:release -- --choose');
+      }
+    }
+    const problem = ms.crossTenant && ms.crossTenant.reason === 'tenant-changed' ? 'the chosen profile\'s sign-in has moved to a different tenant' : choiceProblem(choice, shown && { ...shown, cloud: choice.cloud, graphTenantId: tenantNow });
     if (problem) throw new Error(problem + '. If that is right, pick it again: npm run smoke:release -- --choose');
+    if (CHECK) {
+      // The Microsoft connection was confirmed with Microsoft (signInStatus
+      // reads /me). For Claude only the account's saved credentials are
+      // looked at, as the app does; a Claude sign-in that lapsed while its
+      // file stayed shows in the test's first turn.
+      say(name + ' is ready: its Microsoft connection answered as the TEST tenant\'s account, and its Claude account has saved credentials (a lapsed Claude sign-in would show in the first test turn). Run the test with: npm run smoke:release');
+      code = 0;
+      return;
+    }
 
     undo = async () => {
       await page.evaluate(`window.cockpit.assistantSettingsSet(${id}, ${JSON.stringify(restorePatch(was))})`);
@@ -236,7 +327,7 @@ async function main() {
     if (page) page.close();
     if (!exited) await quit(PORT, child, gone);
   }
-  say(code === 0 ? (TRY ? 'passed (not recorded).' : 'passed and recorded.') : 'did not pass.');
+  say(code === 0 ? (CHECK ? 'sign-ins ready.' : TRY ? 'passed (not recorded).' : 'passed and recorded.') : (CHECK ? 'sign-ins not ready.' : 'did not pass.'));
   process.exit(code);
 }
 

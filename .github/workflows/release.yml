@@ -18,9 +18,17 @@
 #            When publishing, release.js first requires a smoke:signed-in pass
 #            on this commit (a commit status the operator's run left), before
 #            minutes of building.
+#   desktop  macOS and Linux, read-only token, after build has passed every
+#            gate. Builds the macOS (Apple Silicon) disk image and zip and the
+#            Linux AppImage and deb, checks what was written
+#            (scripts/release-files.js) and keeps it as a workflow artifact
+#            (installer-mac, installer-linux) to be tried by hand. NOT published:
+#            these builds wait on the open items in the backlog (macOS and Linux builds),
+#            and the publish job neither needs this job nor reads its files, so
+#            a failed macOS or Linux build never holds up a Windows release.
 #   publish  Linux (half the minutes of Windows), write token, runs only when
 #            publish was ticked on main. Creates the release at the commit the
-#            build job built, with the files that job built.
+#            build job built, with the Windows files that job built.
 #
 # Actions are pinned to full commit SHAs, as in pr-check.yml. Checkout keeps no
 # credentials, and the token reaches only the steps that call gh; release.js
@@ -114,6 +122,72 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  desktop:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+            script: dist:mac
+          - os: ubuntu-latest
+            platform: linux
+            script: dist:linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Build
+        run: npm run ${{ matrix.script }}
+
+      - name: Check what was built
+        run: node scripts/release-files.js ${{ matrix.platform }}
+
+      # Apple Silicon runs nothing without a valid signature. With no Developer
+      # ID the build is signed ad hoc (build.mac.identity "-"); a bundle whose
+      # signature the fuse or Info.plist changes broke would open as "damaged",
+      # so the signature is verified here rather than assumed.
+      - name: Verify the macOS signature
+        if: matrix.platform == 'mac'
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apps=(dist/mac-arm64/*.app)
+          [[ ${#apps[@]} -eq 1 ]] || { echo "expected one .app in dist/mac-arm64, found ${#apps[@]}"; exit 1; }
+          codesign --verify --deep --strict --verbose=2 "${apps[0]}"
+
+      # Named installer-*, never release*: the publish job reads only the
+      # Windows "release" artifact. Kept a week, to be downloaded and tried.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-${{ matrix.platform }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.blockmap
+            dist/*.zip
+            dist/*.zip.blockmap
+            dist/*.AppImage
+            dist/*.deb
+            dist/latest-mac.yml
+            dist/latest-linux.yml
+            dist/release-${{ matrix.platform }}.json
+          retention-days: 7
+          if-no-files-found: error
+
   publish:
     needs: build
     if: inputs.publish && github.ref == 'refs/heads/main'
@@ -140,6 +214,9 @@ jobs:
           version=$(jq -r .version release.json)
           commit=$(jq -r .commit release.json)
           mapfile -t files < <(jq -r '.files[]' release.json)
+          for f in "${files[@]}"; do
+            [[ "$f" =~ ^[A-Za-z0-9._-]+$ && -f "$f" ]] || { echo "not a release file: $f"; exit 1; }
+          done
           [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $tag"; exit 1; }
           [[ "$commit" == "$GITHUB_SHA" ]] || { echo "built $commit, but this run is for $GITHUB_SHA"; exit 1; }
           gh release create "$tag" "${files[@]}" --repo "$GITHUB_REPOSITORY" --target "$commit" \

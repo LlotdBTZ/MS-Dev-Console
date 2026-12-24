@@ -15,6 +15,8 @@
 'use strict';
 const { diag } = require('./diag-log');
 const { spawn, execFileSync } = require('child_process');
+const fs = require('fs');
+const { findPwshPosix } = require('./platform');
 // The body of a safe single-quoted literal (the caller writes the quotes).
 // PowerShell ends '...' at the four typographic single quotes as well as the
 // ASCII one, so the shared helper doubles all five (azure-cli.js says why); an
@@ -129,10 +131,12 @@ class PowerShellBridge {
       // Bounded, because this runs synchronously on the main process: a PATH
       // entry on an unreachable network share can stall `where` for a long time.
       const out = execFileSync(cmd, ['pwsh'], { encoding: 'utf8', timeout: 5000, windowsHide: true }).split(/\r?\n/)[0].trim();
-      return out || null;
-    } catch {
-      return null;
-    }
+      if (out) return out;
+    } catch { /* not on PATH; the folders below on macOS and Linux */ }
+    // A Mac app started from the Dock has a PATH without Homebrew's folders, so
+    // `which` misses a pwsh the terminal panel finds (src/platform.js).
+    if (process.platform === 'win32') return null;
+    return findPwshPosix((f) => fs.existsSync(f));
   }
 
   available() {

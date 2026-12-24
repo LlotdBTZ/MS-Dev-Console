@@ -33,17 +33,19 @@ function scratchHome(t) {
 test('a store counts only when it holds something', (t) => {
   const h = scratchHome(t);
   fs.mkdirSync(path.join(h.env.USERPROFILE, '.aws'));
-  let st = stores.present(h.env, fs);
+  // The Windows layout (AppData), whichever OS runs the test; the macOS and
+  // Linux layout is tested below.
+  let st = stores.present(h.env, fs, 'win32');
   assert.deepEqual(st.stores, [], 'an empty .aws folder is no store');
   h.put('home/.aws/config');
-  st = stores.present(h.env, fs);
+  st = stores.present(h.env, fs, 'win32');
   assert.deepEqual(st.stores.map((s) => s.id), ['aws']);
   assert.equal(st.ssoCache, false);
   h.put('home/.aws/sso/cache/token.json');
   h.put('home/.boto');
   h.put('local/AWSToolkit/RegisteredAccounts.json');
   h.put('roaming/gcloud/credentials.db');
-  st = stores.present(h.env, fs);
+  st = stores.present(h.env, fs, 'win32');
   // The SSO cache is a store of its own, so a token appearing in a .aws folder
   // the operator was already told about is told about too.
   assert.deepEqual(st.stores.map((s) => s.id).sort(), ['aws', 'aws-dotnet', 'aws-sso', 'boto', 'gcloud']);
@@ -68,7 +70,9 @@ test('the notice comes once per store, and again for one that comes back', () =>
   assert.match(stores.noticeText([{ label: 'X store' }]), /X store[\s\S]*guard, not a wall/);
 });
 
-function gateFor(t, env) {
+// platform: which OS's store layout the gate looks for. The Windows tests use
+// 'win32' on every OS; Assistant.storePlatform stands in for process.platform.
+function gateFor(t, env, platform = 'win32') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'flightdeck-stores-gate-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const ws = path.join(dir, 'ws');
@@ -77,6 +81,7 @@ function gateFor(t, env) {
   const store = { data: { profiles: [profile], activeCloud: 'commercial', mailboxes: [] }, save() {}, flush() {}, activeProfile: () => profile };
   const a = new Assistant({ store, dataDir: dir, userDataDir: path.join(dir, 'ud'), cloudName: (c) => c });
   a.storeEnv = env;
+  a.storePlatform = platform;
   const handlers = { onApprovalRequest: (d) => setImmediate(() => a.resolveApproval(d.id, false)), onText() {}, onTool() {}, onStatus() {} };
   const gate = a._canUseTool(profile, handlers, 'auto', new Set(), false, 'claude');
   return (name, input) => gate(name, input, { toolUseID: 't1' });
@@ -180,6 +185,43 @@ test('a home reference with .. cannot climb from the workspace into another tena
         assert.equal(r.behavior, 'deny', `${mode} ${name} ${rel}`);
         assert.match(r.message, /private data/, `${mode} ${name} ${rel}`);
       }
+    }
+  }
+});
+
+test('macOS and Linux: gcloud is in ~/.config/gcloud (or CLOUDSDK_CONFIG) and there is no AWS .NET store', () => {
+  const env = { HOME: path.join(os.tmpdir(), 'h'), LOCALAPPDATA: 'ignored', APPDATA: 'ignored' };
+  for (const platform of ['darwin', 'linux']) {
+    const list = stores.storeList(env, platform);
+    assert.deepEqual(list.map((s) => s.id).sort(), ['aws', 'boto', 'gcloud']);
+    assert.equal(list.find((s) => s.id === 'gcloud').path, path.join(env.HOME, '.config', 'gcloud'));
+  }
+  const moved = stores.storeList({ ...env, CLOUDSDK_CONFIG: path.join(os.tmpdir(), 'gc') }, 'linux');
+  assert.equal(moved.find((s) => s.id === 'gcloud').path, path.join(os.tmpdir(), 'gc'));
+});
+
+test('Windows keeps its AppData stores', () => {
+  const env = { USERPROFILE: 'C:\\Users\\a', LOCALAPPDATA: 'C:\\Users\\a\\AppData\\Local', APPDATA: 'C:\\Users\\a\\AppData\\Roaming' };
+  assert.deepEqual(stores.storeList(env, 'win32').map((s) => s.id).sort(), ['aws', 'aws-dotnet', 'boto', 'gcloud']);
+});
+
+test('macOS and Linux: ~/.config/gcloud and ~/.aws are fenced, by path and by ~', async (t) => {
+  const h = scratchHome(t);
+  const env = { HOME: h.env.USERPROFILE };
+  const creds = h.put('home/.aws/credentials');
+  const adc = h.put('home/.config/gcloud/application_default_credentials.json');
+  for (const platform of ['darwin', 'linux']) {
+    const call = gateFor(t, env, platform);
+    const cases = [
+      ['Read', { file_path: creds }],
+      ['Read', { file_path: adc }],
+      ['Read', { file_path: '~/.config/gcloud/application_default_credentials.json' }],
+      ['Bash', { command: 'cat $HOME/.config/gcloud/application_default_credentials.json' }],
+    ];
+    for (const [name, input] of cases) {
+      const r = await call(name, input);
+      assert.equal(r.behavior, 'deny', platform + ' ' + name + ' ' + JSON.stringify(input));
+      assert.match(r.message, /own cloud credentials/, platform + ' ' + JSON.stringify(input));
     }
   }
 });
